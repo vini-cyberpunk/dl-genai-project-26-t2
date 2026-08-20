@@ -49,7 +49,6 @@ class MCQAgent:
         return "finalize"
 
     def _finalize_node(self, state: MCQState) -> MCQState:
-        print(f"Final prediction: {state['prediction']} | Confidence: {state['confidence']:.2f}")
         return state
 
     def _build_graph(self) -> StateGraph:
