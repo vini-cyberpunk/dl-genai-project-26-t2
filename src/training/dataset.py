@@ -52,8 +52,6 @@ C. {example["C"]}
 D. {example["D"]}
 E. {example["E"]}
 
-Return the THREE most likely options in descending order of confidence.
-
 Rules:
 Return ONLY the correct option letter.
 
