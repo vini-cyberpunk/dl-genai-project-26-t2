@@ -55,11 +55,7 @@ E. {example["E"]}
 Return the THREE most likely options in descending order of confidence.
 
 Rules:
-- Return ONLY three letters separated by spaces.
-- Example outputs:
-C A D
-B D A
-E C B
+Return ONLY the correct option letter.
 
 Answer:
 """
