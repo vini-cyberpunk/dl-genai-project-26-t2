@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+venv/
+.venv/
+
+# Data
+data/knowledge_base/
+data/processed/
+*.npy
+*.pkl
+
+# Models
+*.pt
+*.bin
+
+# Misc
+.DS_Store
+submission.csv
+*.log
