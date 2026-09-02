@@ -16,6 +16,9 @@ llm:
   model_name: "Qwen/Qwen2.5-3B-Instruct"
   max_new_tokens: 10
   torch_dtype: "float16"
+  # --- Groq API config (new) ---
+  use_api: true                          # true = Groq, false = local Qwen2.5
+  groq_model: "llama-3.1-8b-instant"    # free, fast Groq model
 
 bilstm:
   embedding_dim: 128
