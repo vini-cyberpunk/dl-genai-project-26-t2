@@ -18,7 +18,7 @@ llm:
   torch_dtype: "float16"
   # --- Groq API config (new) ---
   use_api: true                     # true = Groq, false = local Qwen2.5
-  "groq_model: "llama3-8b-8192"     # free, fast Groq model
+  groq_model: "llama3-8b-8192"     # free, fast Groq model
 
 bilstm:
   embedding_dim: 128
