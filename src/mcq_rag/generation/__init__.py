@@ -10,6 +10,7 @@ from mcq_rag.generation.prompts import (
     build_repair_prompt,
 )
 from mcq_rag.generation.providers import (
+    GeminiProvider,
     GroqProvider,
     HuggingFaceLocalProvider,
     LLMProvider,
@@ -22,6 +23,7 @@ from mcq_rag.generation.scoring import EvidenceCrossEncoderScorer
 
 __all__ = [
     "EvidenceCrossEncoderScorer",
+    "GeminiProvider",
     "GroqProvider",
     "HuggingFaceLocalProvider",
     "LLMProvider",

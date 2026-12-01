@@ -235,11 +235,14 @@ def predict(
 
     rows_out: list[dict[str, str]] = []
     invalid_count = 0
-    for q in questions:
+    total = len(questions)
+    for idx, q in enumerate(questions, start=1):
         pred = solver.run(q, backfill_for_submission=True)
         if not pred.is_valid_output:
             invalid_count += 1
         rows_out.append({"ID": q.question_id, "Prediction": pred.formatted_top3})
+        if idx % 25 == 0 or idx == total:
+            typer.echo(f"Predicted {idx}/{total} (raw invalid: {invalid_count})")
 
     with output_csv.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=["ID", "Prediction"])

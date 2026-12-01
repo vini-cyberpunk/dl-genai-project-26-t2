@@ -81,10 +81,15 @@ class RerankingConfig(BaseModel):
 
 
 class GenerationConfig(BaseModel):
-    provider: Literal["groq", "openai_compatible", "huggingface", "cross_encoder_scorer", "mock"] = (
-        "groq"
-    )
-    model_name: str = "llama-3.1-8b-instant"
+    provider: Literal[
+        "gemini",
+        "groq",
+        "openai_compatible",
+        "huggingface",
+        "cross_encoder_scorer",
+        "mock",
+    ] = "gemini"
+    model_name: str = "gemini-2.5-flash"
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     max_tokens: int = Field(default=300, ge=16, le=4096)
     timeout_seconds: float = Field(default=30.0, gt=0.0)
@@ -111,6 +116,8 @@ class EnvSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
+    google_api_key: str | None = Field(default=None, alias="GOOGLE_API_KEY")
     groq_api_key: str | None = Field(default=None, alias="GROQ_API_KEY")
     openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
     llm_base_url: str | None = Field(default=None, alias="LLM_BASE_URL")

@@ -68,7 +68,7 @@ flowchart LR
 | Embeddings & Vector Store | `sentence-transformers`, `faiss-cpu`, `torch` (CPU) | Dense semantic encoding & `IndexFlatIP` search |
 | Sparse & Reranking | `rank-bm25`, `CrossEncoder` | Exact lexical matching, RRF fusion, precision reranking |
 | Orchestration | `langgraph` (`StateGraph`) | Evidence-gated query rewriting & schema repair |
-| Inference Backends | `groq`, `httpx` (OpenAI-compat/Ollama), `transformers` (opt.), `EvidenceCrossEncoderScorer` | Hosted/local LLM generation + deterministic CPU option scoring |
+| Inference Backends | `httpx` (Gemini API, OpenAI-compat/Ollama), `groq`, `transformers` (opt.), `EvidenceCrossEncoderScorer` | Hosted/local LLM generation + deterministic CPU option scoring |
 | Serving & CLI | `fastapi`, `uvicorn`, `typer`, `Dockerfile` | REST API (`/health`, `/ready`, `/solve`) & CLI (`mcq-rag`) |
 
 ## 7. Repository Structure
@@ -77,7 +77,7 @@ flowchart LR
 rag-mcq-solver/
 ├── .github/workflows/ci.yml      # Ruff + Mypy + offline pytest CI
 ├── configs/
-│   ├── default.yaml              # CPU-fast default config (Groq generation + Hybrid Agentic)
+│   ├── default.yaml              # CPU-fast retrieval + Gemini default config
 │   └── experiments/              # Reproducible ablation presets (hybrid_agentic_cpu, bge_hybrid, legacy)
 ├── data/
 │   ├── raw/                      # Untouched competition CSVs (train/test/sample_submission)
@@ -118,10 +118,11 @@ uv sync --extra dev
 
 ```bash
 cp .env.example .env
-# Edit .env to set GROQ_API_KEY=... (for GroqProvider) or LLM_BASE_URL=http://localhost:11434/v1 (for Ollama)
+# Edit .env to set GEMINI_API_KEY=... (for GeminiProvider), GROQ_API_KEY=... (for GroqProvider),
+# or LLM_BASE_URL=http://localhost:11434/v1 (for Ollama)
 ```
 
-`configs/default.yaml` configures `generation.provider: "groq"` (`llama-3.1-8b-instant`). For zero-API-key local CPU execution, pass `--config configs/experiments/hybrid_agentic_cpu.yaml` (`EvidenceCrossEncoderScorer`).
+`configs/default.yaml` configures `generation.provider: "gemini"` (`gemini-2.5-flash`). For zero-API-key local CPU execution, pass `--config configs/experiments/hybrid_agentic_cpu.yaml` (`EvidenceCrossEncoderScorer`).
 
 ## 10. Data Preparation
 
@@ -153,8 +154,8 @@ uv run mcq-rag evaluate --config configs/experiments/hybrid_agentic_cpu.yaml --s
 # Evaluate closed-book baseline (retrieval disabled):
 uv run mcq-rag evaluate --config configs/experiments/hybrid_agentic_cpu.yaml --split val --closed-book --experiment-id eval_closed_book
 
-# Evaluate with Groq hosted LLM (requires GROQ_API_KEY in .env):
-uv run mcq-rag evaluate --split val --experiment-id eval_groq_val
+# Evaluate with Gemini hosted LLM (requires GEMINI_API_KEY in .env):
+uv run mcq-rag evaluate --split val --experiment-id eval_gemini_val
 
 # Profile CPU latency bottlenecks & run full ablation suite:
 uv run python scripts/benchmark_latency.py
@@ -245,13 +246,13 @@ All measurements below were run on an Intel Core i3-1115G4 CPU (4 threads, no GP
 
 ## 17. Limitations
 
-- **Live Hosted LLM Runs Not Executed Here:** `GroqProvider` (`llama-3.1-8b-instant` / `openai/gpt-oss-20b`) and `OpenAICompatibleProvider` are implemented and verified with unit/mock tests, but live Groq evaluations were not run in this environment because `GROQ_API_KEY` is unset.
+- **Live Hosted LLM Runs Not Executed Here:** `GeminiProvider` (`gemini-2.5-flash`), `GroqProvider`, and `OpenAICompatibleProvider` are implemented and verified with unit/mock tests, but live hosted API evaluations were not run in this environment because `GEMINI_API_KEY` and `GROQ_API_KEY` are unset.
 - **CrossEncoder CPU Bottleneck:** `cross-encoder/ms-marco-MiniLM-L-6-v2` accounts for ~84% of retrieval latency (`865 ms` per 15-pair rerank) on an Intel i3 CPU.
 - **Corpus Size & Granularity:** Retrieval qrels are document-level over the 555-article Wikipedia snapshot rather than span-level offsets, and the CrossEncoder option scorer evaluates lexical/entailment fit rather than free-form generative reasoning.
 - **Remote Rename Pending Auth:** GitHub repository name `vini-cyberpunk/rag-mcq-solver` was verified available (HTTP 404), but remote renaming and push require owner GitHub authentication.
 
 ## 18. Future Development
 
-- Benchmark live `GroqProvider` (`llama-3.1-8b-instant` vs `llama-3.3-70b-versatile`) closed-book vs. Hybrid RAG once `GROQ_API_KEY` is supplied.
+- Benchmark live `GeminiProvider` (`gemini-2.5-flash`) / `GroqProvider` closed-book vs. Hybrid RAG once an API key is supplied in `.env`.
 - Add ONNX Runtime / OpenVINO export for `ms-marco-MiniLM-L-6-v2` to cut CPU reranking latency below `200 ms`.
 - Add span-level answer extraction highlights and automated NLI faithfulness scoring.

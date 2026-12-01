@@ -47,7 +47,7 @@ flowchart LR
 | `embeddings/` | Dense embedding backends | `SentenceTransformerEmbedder`, `HashingEmbedder` (offline test backend) |
 | `retrieval/` | Vector, lexical, and fusion search | `FAISSRetriever`, `BM25Retriever`, `HybridRetriever`, `IndexStore` (manifest & atomic load) |
 | `reranking/` | Precision reranking & context building | `CrossEncoderReranker`, `NoOpReranker`, `ContextAssembler` |
-| `generation/` | Prompting, parsing, LLM & scoring backends | `GroqProvider`, `OpenAICompatibleProvider`, `HuggingFaceLocalProvider`, `MockLLMProvider`, `EvidenceCrossEncoderScorer`, `parse_mcq_output` |
+| `generation/` | Prompting, parsing, LLM & scoring backends | `GeminiProvider`, `GroqProvider`, `OpenAICompatibleProvider`, `HuggingFaceLocalProvider`, `MockLLMProvider`, `EvidenceCrossEncoderScorer`, `parse_mcq_output` |
 | `workflows/` | Pipeline orchestration | `SinglePassRAGPipeline`, `AgenticMCQWorkflow` (LangGraph `StateGraph`) |
 | `evaluation/` | Metrics, baselines, RAG eval, tracking | `compute_mcq_metrics`, `compute_retrieval_metrics`, `evaluate_rag_groundedness`, `ExperimentTracker` |
 | `api/` | Lean HTTP inference service | FastAPI `/health`, `/ready`, `/solve` endpoints |

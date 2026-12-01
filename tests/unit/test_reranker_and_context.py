@@ -13,7 +13,7 @@ from mcq_rag.evaluation.metrics import (
 )
 from mcq_rag.evaluation.rag_eval import evaluate_rag_groundedness
 from mcq_rag.generation.parser import format_top3, parse_mcq_output, validate_citations
-from mcq_rag.generation.providers import GroqProvider, OpenAICompatibleProvider
+from mcq_rag.generation.providers import GeminiProvider, GroqProvider, OpenAICompatibleProvider
 from mcq_rag.reranking.reranker import ContextAssembler
 from mcq_rag.schemas import Chunk, MCQPrediction, MCQQuestion, RetrievedChunk
 
@@ -69,8 +69,39 @@ def test_strict_parser_never_mines_english_words_or_invents_abc() -> None:
 
 
 def test_providers_validate_credentials_and_retry() -> None:
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        GeminiProvider(GenerationConfig(provider="gemini"), EnvSettings(GEMINI_API_KEY=None, GOOGLE_API_KEY=None))
+
     with pytest.raises(ValueError, match="GROQ_API_KEY"):
         GroqProvider(GenerationConfig(provider="groq"), EnvSettings(GROQ_API_KEY=None))
+
+    gemini_attempts = {"n": 0}
+
+    def gemini_handler(req: httpx.Request) -> httpx.Response:
+        gemini_attempts["n"] += 1
+        assert req.headers.get("x-goog-api-key") == "test-gemini-key"
+        if gemini_attempts["n"] == 1:
+            return httpx.Response(429, text="rate limit")
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": '{"ranked_options": ["C", "A", "B"]}'}]}}],
+                "usageMetadata": {"promptTokenCount": 15, "candidatesTokenCount": 9, "totalTokenCount": 24},
+            },
+        )
+
+    gemini_provider = GeminiProvider(
+        config=GenerationConfig(provider="gemini", model_name="gemini-2.5-flash", max_retries=2),
+        env=EnvSettings(GEMINI_API_KEY="test-gemini-key"),
+        transport=httpx.MockTransport(gemini_handler),
+    )
+    g_resp = gemini_provider.generate([
+        {"role": "system", "content": "Answer JSON."},
+        {"role": "user", "content": "Question"},
+    ])
+    assert gemini_attempts["n"] == 2
+    assert g_resp.total_tokens == 24
+    assert '"C"' in g_resp.content
 
     attempts = {"n": 0}
 

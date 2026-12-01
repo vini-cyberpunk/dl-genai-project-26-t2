@@ -17,6 +17,9 @@ logger = get_logger(__name__)
 
 # Approximate USD per 1M tokens for common hosted models (input, output). Free-tier / local = 0.0.
 _MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-pro": (1.25, 10.00),
     "llama-3.1-8b-instant": (0.05, 0.08),
     "llama-3.3-70b-versatile": (0.59, 0.79),
     "openai/gpt-oss-20b": (0.10, 0.50),
@@ -114,6 +117,96 @@ class GroqProvider:
                         sleep_s,
                     )
                     time.sleep(sleep_s)
+        assert last_exc is not None
+        raise last_exc
+
+
+class GeminiProvider:
+    """Google Gemini API provider using native generateContent REST endpoint via httpx."""
+
+    provider_name = "gemini"
+    _ENDPOINT_TMPL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+    def __init__(
+        self,
+        config: GenerationConfig,
+        env: EnvSettings,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        api_key = env.gemini_api_key or env.google_api_key
+        if not api_key:
+            raise ValueError(
+                "GEMINI_API_KEY (or GOOGLE_API_KEY) is not set. Add it to .env or export it before using GeminiProvider."
+            )
+        self.api_key = api_key
+        self.config = config
+        self.model_name = config.model_name
+        self.endpoint = self._ENDPOINT_TMPL.format(model=self.model_name)
+        self._client = httpx.Client(timeout=config.timeout_seconds, transport=transport)
+
+    def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
+        system_parts = [m["content"] for m in messages if m["role"] == "system"]
+        contents = [
+            {
+                "role": "model" if m["role"] == "assistant" else "user",
+                "parts": [{"text": m["content"]}],
+            }
+            for m in messages
+            if m["role"] != "system"
+        ]
+        gen_cfg: dict[str, Any] = {
+            "temperature": self.config.temperature,
+            "maxOutputTokens": self.config.max_tokens,
+        }
+        if json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
+
+        payload: dict[str, Any] = {
+            "contents": contents,
+            "generationConfig": gen_cfg,
+        }
+        if system_parts:
+            payload["systemInstruction"] = {"parts": [{"text": "\n".join(system_parts)}]}
+
+        last_exc: Exception | None = None
+        for attempt in range(self.config.max_retries + 1):
+            t0 = time.perf_counter()
+            try:
+                resp = self._client.post(
+                    self.endpoint,
+                    headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key},
+                    json=payload,
+                )
+                if resp.status_code in {429, 500, 502, 503, 504}:
+                    raise httpx.HTTPStatusError(
+                        f"Transient HTTP {resp.status_code}",
+                        request=resp.request,
+                        response=resp,
+                    )
+                resp.raise_for_status()
+                data = resp.json()
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                candidates = data.get("candidates") or []
+                parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
+                content = "".join(str(p.get("text") or "") for p in parts).strip()
+                usage = data.get("usageMetadata") or {}
+                p_tok = int(usage.get("promptTokenCount", 0) or 0)
+                c_tok = int(usage.get("candidatesTokenCount", 0) or 0)
+                t_tok = int(usage.get("totalTokenCount", p_tok + c_tok) or (p_tok + c_tok))
+                return LLMResponse(
+                    content=content,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
+                    total_tokens=t_tok,
+                    latency_ms=latency_ms,
+                    estimated_cost_usd=estimate_cost_usd(self.model_name, p_tok, c_tok),
+                    model_name=self.model_name,
+                    provider_name=self.provider_name,
+                )
+            except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+                last_exc = exc
+                if attempt < self.config.max_retries:
+                    time.sleep(min(10.0, 0.75 * (2**attempt)))
         assert last_exc is not None
         raise last_exc
 
@@ -311,6 +404,8 @@ class MockLLMProvider:
 
 def build_llm_provider(config: GenerationConfig, env: EnvSettings) -> LLMProvider:
     """Instantiate configured chat-completion provider."""
+    if config.provider == "gemini":
+        return GeminiProvider(config=config, env=env)
     if config.provider == "groq":
         return GroqProvider(config=config, env=env)
     if config.provider == "openai_compatible":
