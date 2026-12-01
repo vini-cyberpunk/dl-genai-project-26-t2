@@ -1,0 +1,264 @@
+"""Unified Typer CLI entrypoint (`mcq-rag`) for audit, indexing, evaluation, serving, and prediction."""
+
+from __future__ import annotations
+
+import csv
+import json
+import time
+from pathlib import Path
+from typing import Annotated
+
+import typer
+import uvicorn
+
+from mcq_rag.api.app import build_runtime_solver, create_app
+from mcq_rag.config.settings import load_config
+from mcq_rag.embeddings.embedder import build_embedder
+from mcq_rag.evaluation.metrics import compute_mcq_metrics, compute_retrieval_metrics
+from mcq_rag.evaluation.rag_eval import evaluate_rag_groundedness
+from mcq_rag.evaluation.tracker import ExperimentRecord, ExperimentTracker
+from mcq_rag.generation.providers import build_llm_provider
+from mcq_rag.generation.scoring import EvidenceCrossEncoderScorer
+from mcq_rag.ingestion.dataset import (
+    load_canonical_questions,
+    load_mcq_csv,
+    write_processed_splits,
+)
+from mcq_rag.ingestion.wikipedia import WikipediaIngestor, load_documents_jsonl
+from mcq_rag.reranking.reranker import CrossEncoderReranker, NoOpReranker, build_reranker
+from mcq_rag.retrieval.index_store import IndexStore
+from mcq_rag.utils.logging import configure_logging
+from mcq_rag.utils.seeding import set_global_seed
+from mcq_rag.workflows.agent_graph import AgenticMCQWorkflow
+from mcq_rag.workflows.pipeline import SinglePassRAGPipeline
+
+app = typer.Typer(
+    name="mcq-rag",
+    help="Evaluation-Driven Hybrid RAG CLI for Multiple-Choice Question Answering.",
+    no_args_is_help=True,
+)
+
+
+@app.command("audit-data")
+def audit_data(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config")] = None,
+) -> None:
+    """Audit raw competition CSVs and generate leak-free canonical grouped splits."""
+    cfg, _ = load_config(config)
+    configure_logging()
+    set_global_seed(cfg.evaluation.seed)
+    train_qs = load_mcq_csv(cfg.data.raw_train_path)
+    test_qs = load_mcq_csv(cfg.data.raw_test_path) if cfg.data.raw_test_path.exists() else None
+    report = write_processed_splits(
+        train_questions=train_qs,
+        test_questions=test_qs,
+        output_dir=cfg.data.processed_dir,
+        n_splits=cfg.evaluation.n_splits,
+        seed=cfg.evaluation.seed,
+    )
+    typer.echo(json.dumps(report, indent=2))
+
+
+@app.command("build-index")
+def build_index(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config")] = None,
+    split: Annotated[
+        str,
+        typer.Option("--split", help="Canonical split to ingest: all | train | val | test_dev"),
+    ] = "all",
+    documents_path: Annotated[
+        Path | None,
+        typer.Option("--documents", help="Reuse an existing documents.jsonl instead of calling Wikipedia"),
+    ] = None,
+) -> None:
+    """Ingest Wikipedia corpus (with restart-safe cache) and build FAISS + BM25 index bundle."""
+    cfg, _ = load_config(config)
+    configure_logging()
+    set_global_seed(cfg.project.seed)
+
+    if documents_path is not None:
+        documents = load_documents_jsonl(documents_path)
+    else:
+        canonical_file = cfg.data.processed_dir / "canonical_questions.jsonl"
+        if not canonical_file.exists():
+            train_qs = load_mcq_csv(cfg.data.raw_train_path)
+            write_processed_splits(
+                train_questions=train_qs,
+                test_questions=None,
+                output_dir=cfg.data.processed_dir,
+                n_splits=cfg.evaluation.n_splits,
+                seed=cfg.evaluation.seed,
+            )
+        rows = load_canonical_questions(canonical_file)
+        if split != "all":
+            questions = [q for q, _, sp in rows if sp == split]
+        else:
+            questions = [q for q, _, _ in rows]
+        with WikipediaIngestor(cfg.wikipedia) as ingestor:
+            documents, missed = ingestor.ingest_questions(questions)
+        typer.echo(f"Ingested {len(documents)} documents (missed queries: {len(missed)})")
+
+    embedder = build_embedder(cfg.embedding)
+    bundle = IndexStore.build_and_save(
+        documents=documents,
+        embedder=embedder,
+        config=cfg,
+        show_progress=True,
+    )
+    typer.echo(
+        json.dumps(
+            {
+                "index_name": bundle.manifest.index_name,
+                "num_documents": bundle.manifest.num_documents,
+                "num_chunks": bundle.manifest.num_chunks,
+                "embedding_model": bundle.manifest.embedding_model,
+                "chunker_strategy": bundle.manifest.chunker_strategy,
+                "index_dir": str(cfg.index_dir()),
+            },
+            indent=2,
+        )
+    )
+
+
+@app.command("evaluate")
+def evaluate(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config")] = None,
+    split: Annotated[str, typer.Option("--split", help="Canonical split: val | test_dev | train")] = "val",
+    experiment_id: Annotated[str, typer.Option("--experiment-id")] = "eval_run",
+    closed_book: Annotated[bool, typer.Option("--closed-book", help="Disable retrieval")] = False,
+) -> None:
+    """Evaluate configured RAG pipeline on a grouped canonical split and log experiment metrics."""
+    cfg, env = load_config(config)
+    configure_logging()
+    set_global_seed(cfg.evaluation.seed)
+
+    canon_rows = load_canonical_questions(cfg.data.processed_dir / "canonical_questions.jsonl")
+    eval_qs = [q for q, _, sp in canon_rows if sp == split]
+    if not eval_qs:
+        raise ValueError(f"No questions found for split={split!r}")
+
+    t0 = time.perf_counter()
+    embedder = build_embedder(cfg.embedding)
+    bundle = IndexStore.load(embedder=embedder, config=cfg)
+    reranker = build_reranker(cfg.reranking)
+
+    if cfg.generation.provider == "cross_encoder_scorer":
+        scorer_reranker = (
+            reranker
+            if isinstance(reranker, CrossEncoderReranker)
+            else CrossEncoderReranker(cfg.reranking.model_name)
+        )
+        scorer = EvidenceCrossEncoderScorer(scorer_reranker)
+        if cfg.workflow.mode == "agentic" and not closed_book:
+            preds = AgenticMCQWorkflow(
+                bundle.hybrid, reranker, cfg, option_scorer=scorer
+            ).run_batch(eval_qs)
+        else:
+            pipe = SinglePassRAGPipeline(bundle.hybrid, reranker, cfg, option_scorer=scorer)
+            preds = [pipe.run(q, closed_book=closed_book) for q in eval_qs]
+    else:
+        llm = build_llm_provider(cfg.generation, env)
+        if cfg.workflow.mode == "agentic" and not closed_book:
+            preds = AgenticMCQWorkflow(
+                bundle.hybrid, reranker, cfg, llm_provider=llm
+            ).run_batch(eval_qs)
+        else:
+            preds = SinglePassRAGPipeline(
+                bundle.hybrid, reranker, cfg, llm_provider=llm
+            ).run_batch(eval_qs, closed_book=closed_book)
+
+    elapsed = round(time.perf_counter() - t0, 3)
+    merged_metrics: dict[str, float] = {
+        **compute_mcq_metrics(eval_qs, preds),
+        **evaluate_rag_groundedness(eval_qs, preds),
+    }
+
+    if cfg.data.eval_qrels_path.exists() and not closed_book:
+        qrels: dict[str, set[str]] = {}
+        with cfg.data.eval_qrels_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    rec = json.loads(line)
+                    qrels[str(rec["question_id"])] = {str(d) for d in rec["relevant_doc_ids"]}
+        ret_ids = {
+            q.question_id: [rc.chunk.doc_id for rc in p.retrieved_chunks]
+            for q, p in zip(eval_qs, preds, strict=True)
+            if q.question_id in qrels
+        }
+        scoped = {qid: rel for qid, rel in qrels.items() if qid in ret_ids}
+        if scoped:
+            merged_metrics.update(
+                compute_retrieval_metrics(scoped, ret_ids, ks=cfg.evaluation.retrieval_ks)
+            )
+
+    tracker = ExperimentTracker()
+    record = ExperimentRecord(
+        experiment_id=experiment_id,
+        dataset_version="canonical_v1",
+        split_name=split,
+        num_questions=len(eval_qs),
+        embedding_model="none" if closed_book else cfg.embedding.model_name,
+        chunking_strategy="none" if closed_book else cfg.chunking.strategy,
+        retrieval_method="closed_book" if closed_book else f"{cfg.retrieval.mode}+{cfg.retrieval.query_mode}",
+        reranker_model="none" if isinstance(reranker, NoOpReranker) else reranker.model_name,
+        generation_model=cfg.generation.model_name,
+        workflow_mode="closed_book" if closed_book else cfg.workflow.mode,
+        metrics=merged_metrics,
+        execution_time_s=elapsed,
+        config_snapshot=cfg.model_dump(mode="json"),
+    )
+    out_file = tracker.log(record)
+    tracker.write_markdown_report()
+    typer.echo(json.dumps({"experiment_file": str(out_file), "metrics": merged_metrics}, indent=2))
+
+
+@app.command("predict")
+def predict(
+    input_csv: Annotated[Path, typer.Option("--input", help="Input MCQ CSV path")],
+    output_csv: Annotated[Path, typer.Option("--output", help="Output submission CSV path")] = Path(
+        "submission.csv"
+    ),
+    config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config")] = None,
+    limit: Annotated[int | None, typer.Option("--limit", help="Optional row limit")] = None,
+) -> None:
+    """Run RAG predictions on an MCQ CSV and export Kaggle-formatted predictions."""
+    cfg, _ = load_config(config)
+    configure_logging()
+    set_global_seed(cfg.project.seed)
+
+    questions = load_mcq_csv(input_csv)
+    if limit is not None:
+        questions = questions[:limit]
+
+    solver = build_runtime_solver(cfg)
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+
+    rows_out: list[dict[str, str]] = []
+    invalid_count = 0
+    for q in questions:
+        pred = solver.run(q, backfill_for_submission=True)
+        if not pred.is_valid_output:
+            invalid_count += 1
+        rows_out.append({"ID": q.question_id, "Prediction": pred.formatted_top3})
+
+    with output_csv.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=["ID", "Prediction"])
+        writer.writeheader()
+        writer.writerows(rows_out)
+
+    typer.echo(
+        f"Saved {len(rows_out)} predictions to {output_csv} "
+        f"(raw invalid outputs backfilled: {invalid_count})"
+    )
+
+
+@app.command("serve")
+def serve(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config")] = None,
+    host: Annotated[str, typer.Option("--host")] = "0.0.0.0",
+    port: Annotated[int, typer.Option("--port")] = 8000,
+) -> None:
+    """Launch FastAPI inference server."""
+    cfg, _ = load_config(config)
+    fastapi_app = create_app(config=cfg)
+    uvicorn.run(fastapi_app, host=host, port=port)

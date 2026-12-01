@@ -1,0 +1,20 @@
+# Experiment Comparison Report
+
+Generated: 2026-12-01T16:46:08.373851+00:00
+
+| Experiment ID | Split | Retrieval | Reranker | Generator | MAP@3 | Top-1 | Top-3 | Invalid % | Mean ms | Time (s) |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---:|
+| `closed_book_ce` | `val` | `closed_book` | `none` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.4530 | 0.3077 | 0.6410 | 0.0% | 67.5 | 2.63 |
+| `bm25_multichunk_ce` | `val` | `bm25+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6624 | 0.5385 | 0.8205 | 0.0% | 2075.2 | 80.93 |
+| `dense_1chunk_prompt_ce` | `val` | `dense+prompt_only(top1)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6197 | 0.4615 | 0.8205 | 0.0% | 1136.8 | 44.34 |
+| `dense_multichunk_ce` | `val` | `dense+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6838 | 0.5385 | 0.8718 | 0.0% | 2011.7 | 78.46 |
+| `hybrid_norerank_multichunk_ce` | `val` | `hybrid+option_contrast(top4)` | `none` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6496 | 0.5128 | 0.8205 | 0.0% | 1264.5 | 49.32 |
+| `hybrid_rerank_singlepass_ce` | `val` | `hybrid+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6709 | 0.5385 | 0.8462 | 0.0% | 3102.5 | 121.00 |
+| `hybrid_rerank_agentic_ce` | `val` | `hybrid+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6709 | 0.5385 | 0.8462 | 0.0% | 4546.1 | 177.34 |
+| `hybrid_rerank_singlepass_test_dev` | `test_dev` | `hybrid+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6458 | 0.5250 | 0.8250 | 0.0% | 5077.8 | 203.11 |
+| `hybrid_rerank_agentic_test_dev` | `test_dev` | `hybrid+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6458 | 0.5250 | 0.8250 | 0.0% | 5083.8 | 203.40 |
+| `baseline_majority_val` | `val` | `none` | `none` | `majority_prior` | 0.4316 | 0.2564 | 0.6667 | 0.0% | 0.0 | 0.01 |
+| `baseline_tfidf_cosine_val` | `val` | `none` | `none` | `tfidf_cosine` | 0.2650 | 0.1282 | 0.4872 | 0.0% | 0.5 | 0.01 |
+| `baseline_tfidf_lr_grouped_cv` | `cv5_grouped_2000` | `none` | `none` | `tfidf_logreg` | 0.3855 | 0.2235 | 0.6110 | 0.0% | 0.1 | 5.16 |
+| `hybrid_agentic_thresh2_val` | `val` | `hybrid+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6838 | 0.5641 | 0.8462 | 0.0% | 1871.8 | 73.01 |
+| `perturbation_robustness_val_pairs` | `val_perturbed_pairs` | `hybrid+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6453 | 0.5128 | 0.8205 | 0.0% | 1820.7 | 142.91 |

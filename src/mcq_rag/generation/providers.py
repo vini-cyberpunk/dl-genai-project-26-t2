@@ -1,0 +1,322 @@
+"""Model-provider abstraction for Groq, OpenAI-compatible, optional local HF, and offline mocks."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import httpx
+
+from mcq_rag.config.settings import EnvSettings, GenerationConfig
+from mcq_rag.utils.logging import get_logger
+
+logger = get_logger(__name__)
+
+# Approximate USD per 1M tokens for common hosted models (input, output). Free-tier / local = 0.0.
+_MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "llama-3.1-8b-instant": (0.05, 0.08),
+    "llama-3.3-70b-versatile": (0.59, 0.79),
+    "openai/gpt-oss-20b": (0.10, 0.50),
+}
+
+
+def estimate_cost_usd(model_name: str, prompt_tokens: int, completion_tokens: int) -> float:
+    """Estimate API cost in USD from published token rates when known, else 0.0."""
+    rates = _MODEL_PRICING_PER_1M.get(model_name)
+    if not rates:
+        return 0.0
+    in_rate, out_rate = rates
+    return round((prompt_tokens * in_rate + completion_tokens * out_rate) / 1_000_000.0, 8)
+
+
+@dataclass
+class LLMResponse:
+    """Standardized response payload from any generation backend."""
+
+    content: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    latency_ms: float = 0.0
+    estimated_cost_usd: float = 0.0
+    model_name: str = ""
+    provider_name: str = ""
+
+
+class LLMProvider(Protocol):
+    """Protocol implemented by all chat-completion generation backends."""
+
+    provider_name: str
+    model_name: str
+
+    def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
+        """Execute chat completion and return normalized response + usage metrics."""
+
+
+class GroqProvider:
+    """Groq API client with explicit credential validation, retries, and usage tracking."""
+
+    provider_name = "groq"
+
+    def __init__(self, config: GenerationConfig, env: EnvSettings) -> None:
+        if not env.groq_api_key:
+            raise ValueError(
+                "GROQ_API_KEY is not set. Add it to .env or export GROQ_API_KEY before using GroqProvider."
+            )
+        from groq import Groq
+
+        self.config = config
+        self.model_name = config.model_name
+        self.client = Groq(api_key=env.groq_api_key, timeout=config.timeout_seconds)
+
+    def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
+        last_exc: Exception | None = None
+        for attempt in range(self.config.max_retries + 1):
+            t0 = time.perf_counter()
+            try:
+                kwargs: dict[str, Any] = {
+                    "model": self.model_name,
+                    "messages": messages,
+                    "max_tokens": self.config.max_tokens,
+                    "temperature": self.config.temperature,
+                }
+                if json_mode:
+                    kwargs["response_format"] = {"type": "json_object"}
+                resp = self.client.chat.completions.create(**kwargs)
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                content = (resp.choices[0].message.content or "").strip()
+                usage = getattr(resp, "usage", None)
+                p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+                c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
+                t_tok = int(getattr(usage, "total_tokens", p_tok + c_tok) or (p_tok + c_tok))
+                return LLMResponse(
+                    content=content,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
+                    total_tokens=t_tok,
+                    latency_ms=latency_ms,
+                    estimated_cost_usd=estimate_cost_usd(self.model_name, p_tok, c_tok),
+                    model_name=self.model_name,
+                    provider_name=self.provider_name,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if attempt < self.config.max_retries:
+                    sleep_s = min(10.0, 0.75 * (2**attempt))
+                    logger.warning(
+                        "Groq call attempt %d/%d failed (%s); retrying in %.2fs",
+                        attempt + 1,
+                        self.config.max_retries + 1,
+                        exc,
+                        sleep_s,
+                    )
+                    time.sleep(sleep_s)
+        assert last_exc is not None
+        raise last_exc
+
+
+class OpenAICompatibleProvider:
+    """OpenAI-compatible REST provider supporting Ollama, vLLM, OpenRouter, and OpenAI."""
+
+    provider_name = "openai_compatible"
+
+    def __init__(
+        self,
+        config: GenerationConfig,
+        env: EnvSettings,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        base_url = (config.base_url or env.llm_base_url or "http://localhost:11434/v1").rstrip("/")
+        self.endpoint = f"{base_url}/chat/completions"
+        self.api_key = env.openai_api_key or ""
+        self.config = config
+        self.model_name = config.model_name
+        self._client = httpx.Client(timeout=config.timeout_seconds, transport=transport)
+
+    def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        payload: dict[str, Any] = {
+            "model": self.model_name,
+            "messages": messages,
+            "max_tokens": self.config.max_tokens,
+            "temperature": self.config.temperature,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        last_exc: Exception | None = None
+        for attempt in range(self.config.max_retries + 1):
+            t0 = time.perf_counter()
+            try:
+                resp = self._client.post(self.endpoint, headers=headers, json=payload)
+                if resp.status_code in {429, 500, 502, 503, 504}:
+                    raise httpx.HTTPStatusError(
+                        f"Transient HTTP {resp.status_code}",
+                        request=resp.request,
+                        response=resp,
+                    )
+                resp.raise_for_status()
+                data = resp.json()
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                content = (data["choices"][0]["message"].get("content") or "").strip()
+                usage = data.get("usage") or {}
+                p_tok = int(usage.get("prompt_tokens", 0) or 0)
+                c_tok = int(usage.get("completion_tokens", 0) or 0)
+                t_tok = int(usage.get("total_tokens", p_tok + c_tok) or (p_tok + c_tok))
+                return LLMResponse(
+                    content=content,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
+                    total_tokens=t_tok,
+                    latency_ms=latency_ms,
+                    estimated_cost_usd=estimate_cost_usd(self.model_name, p_tok, c_tok),
+                    model_name=self.model_name,
+                    provider_name=self.provider_name,
+                )
+            except (httpx.HTTPError, KeyError, ValueError) as exc:
+                last_exc = exc
+                if attempt < self.config.max_retries:
+                    time.sleep(min(8.0, 0.5 * (2**attempt)))
+        assert last_exc is not None
+        raise last_exc
+
+
+class HuggingFaceLocalProvider:
+    """CPU-safe optional local Transformers causal-LM provider (lazy-loaded)."""
+
+    provider_name = "huggingface"
+
+    def __init__(self, config: GenerationConfig) -> None:
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        self.config = config
+        self.model_name = config.model_name
+        has_cuda = torch.cuda.is_available()
+        dtype = torch.float16 if has_cuda else torch.float32
+        self.tokenizer: Any = AutoTokenizer.from_pretrained(config.model_name)
+        self.model: Any = AutoModelForCausalLM.from_pretrained(
+            config.model_name,
+            torch_dtype=dtype,
+            device_map="auto" if has_cuda else None,
+        )
+        self.model.eval()
+        logger.info("Loaded local HF model %s (cuda=%s, dtype=%s)", config.model_name, has_cuda, dtype)
+
+    def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
+        import torch
+
+        t0 = time.perf_counter()
+        if hasattr(self.tokenizer, "apply_chat_template"):
+            rendered = self.tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+        else:
+            rendered = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages)
+
+        inputs = self.tokenizer(rendered, return_tensors="pt").to(self.model.device)
+        prompt_tokens = int(inputs["input_ids"].shape[1])
+        pad_id = self.tokenizer.eos_token_id
+        with torch.no_grad():
+            outputs = self.model.generate(
+                **inputs,
+                max_new_tokens=self.config.max_tokens,
+                do_sample=self.config.temperature > 0.0,
+                temperature=self.config.temperature if self.config.temperature > 0.0 else None,
+                pad_token_id=pad_id,
+            )
+        gen_ids = outputs[0][prompt_tokens:]
+        completion_tokens = int(gen_ids.shape[0])
+        text = str(self.tokenizer.decode(gen_ids, skip_special_tokens=True)).strip()
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        return LLMResponse(
+            content=text,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+            latency_ms=latency_ms,
+            model_name=self.model_name,
+            provider_name=self.provider_name,
+        )
+
+
+class MockLLMProvider:
+    """Deterministic mock LLM provider for offline unit/integration tests and CI."""
+
+    provider_name = "mock"
+
+    def __init__(
+        self,
+        responder: Callable[[list[dict[str, str]]], str] | None = None,
+        model_name: str = "mock-deterministic-v1",
+    ) -> None:
+        self.model_name = model_name
+        self._responder = responder
+        self.call_history: list[list[dict[str, str]]] = []
+
+    def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
+        self.call_history.append(messages)
+        t0 = time.perf_counter()
+        if self._responder is not None:
+            content = self._responder(messages)
+        else:
+            content = self._lexical_grounded_response(messages)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        p_tok = sum(len(m["content"].split()) for m in messages)
+        c_tok = len(content.split())
+        return LLMResponse(
+            content=content,
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
+            total_tokens=p_tok + c_tok,
+            latency_ms=latency_ms,
+            model_name=self.model_name,
+            provider_name=self.provider_name,
+        )
+
+    @staticmethod
+    def _lexical_grounded_response(messages: list[dict[str, str]]) -> str:
+        user_msg = messages[-1]["content"]
+        # Extract evidence block and option lines when present
+        ev_text = user_msg
+        if "Question:" in user_msg:
+            ev_text = user_msg.split("Question:", 1)[0].lower()
+        ev_tokens = set(ev_text.split())
+        scores: list[tuple[int, str]] = []
+        for line in user_msg.splitlines():
+            if len(line) >= 3 and line[0] in "ABCDE" and line[1] == ".":
+                opt = line[0]
+                opt_toks = set(line[2:].lower().split())
+                scores.append((len(ev_tokens & opt_toks), opt))
+        if not scores:
+            ranked = ["A", "B", "C"]
+        else:
+            scores.sort(key=lambda x: x[0], reverse=True)
+            ranked = [opt for _, opt in scores[:3]]
+        cites = ["C1"] if "[C1]" in user_msg else []
+        return json.dumps(
+            {
+                "ranked_options": ranked,
+                "evidence_sufficient": bool(cites),
+                "cited_chunk_ids": cites,
+                "rationale": "Selected options with strongest lexical support in retrieved context.",
+            }
+        )
+
+
+def build_llm_provider(config: GenerationConfig, env: EnvSettings) -> LLMProvider:
+    """Instantiate configured chat-completion provider."""
+    if config.provider == "groq":
+        return GroqProvider(config=config, env=env)
+    if config.provider == "openai_compatible":
+        return OpenAICompatibleProvider(config=config, env=env)
+    if config.provider == "huggingface":
+        return HuggingFaceLocalProvider(config=config)
+    if config.provider == "mock":
+        return MockLLMProvider(model_name=config.model_name)
+    raise ValueError(f"Provider {config.provider!r} is not a chat-completion provider.")

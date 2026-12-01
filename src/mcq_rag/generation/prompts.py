@@ -1,0 +1,86 @@
+"""Structured grounded prompts and closed-book / repair prompts for MCQ solving."""
+
+from __future__ import annotations
+
+from mcq_rag.schemas import OPTION_LETTERS, MCQQuestion
+
+SYSTEM_PROMPT = (
+    "You are an expert scientific and factual multiple-choice question answering assistant. "
+    "Evaluate every option carefully against the retrieved evidence, rank the three most likely "
+    "options in descending order of confidence, and respond ONLY with valid JSON."
+)
+
+
+def _format_options_block(question: MCQQuestion) -> str:
+    return "\n".join(f"{opt}. {question.options[opt]}" for opt in OPTION_LETTERS)
+
+
+def build_grounded_mcq_prompt(
+    question: MCQQuestion,
+    context: str,
+    allow_abstention: bool = True,
+) -> list[dict[str, str]]:
+    """Construct chat messages requiring grounded citations and strict JSON output."""
+    prompt_text = question.clean_prompt or question.prompt
+    abstention_rule = (
+        "- Set `evidence_sufficient` to false if the provided chunks lack enough evidence to "
+        "justify an answer, while still providing your best-supported candidate ranking if possible.\n"
+        if allow_abstention
+        else ""
+    )
+    user_content = (
+        f"Retrieved Evidence:\n{context}\n\n"
+        f"Question:\n{prompt_text}\n\n"
+        f"Options:\n{_format_options_block(question)}\n\n"
+        "Instructions:\n"
+        "- Base your reasoning strictly on the retrieved evidence chunks ([C1], [C2], ...).\n"
+        "- Cite only chunk tags actually present above (e.g. \"C1\", \"C2\").\n"
+        f"{abstention_rule}"
+        "- Return ONLY a single JSON object with keys:\n"
+        '  {"ranked_options": ["X", "Y", "Z"], "evidence_sufficient": true, '
+        '"cited_chunk_ids": ["C1"], "rationale": "short grounded justification"}'
+    )
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
+
+
+def build_closed_book_mcq_prompt(question: MCQQuestion) -> list[dict[str, str]]:
+    """Construct context-free prompt for closed-book vs RAG ablation."""
+    prompt_text = question.clean_prompt or question.prompt
+    user_content = (
+        f"Question:\n{prompt_text}\n\n"
+        f"Options:\n{_format_options_block(question)}\n\n"
+        "Return ONLY a single JSON object with keys:\n"
+        '  {"ranked_options": ["X", "Y", "Z"], "evidence_sufficient": true, '
+        '"cited_chunk_ids": [], "rationale": "brief explanation"}'
+    )
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
+
+
+def build_repair_prompt(
+    question: MCQQuestion,
+    context: str,
+    invalid_output: str,
+    error_reason: str,
+) -> list[dict[str, str]]:
+    """Construct a strict schema repair prompt when initial LLM output fails validation."""
+    prompt_text = question.clean_prompt or question.prompt
+    user_content = (
+        f"Your previous response could not be parsed ({error_reason}).\n"
+        f"Previous response: {invalid_output[:300]!r}\n\n"
+        f"Retrieved Evidence:\n{context}\n\n"
+        f"Question:\n{prompt_text}\n\n"
+        f"Options:\n{_format_options_block(question)}\n\n"
+        "Return ONLY valid JSON matching:\n"
+        '{"ranked_options": ["A", "B", "C"], "evidence_sufficient": true, '
+        '"cited_chunk_ids": ["C1"], "rationale": "concise reason"}'
+    )
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
