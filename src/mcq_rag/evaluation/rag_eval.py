@@ -98,4 +98,7 @@ def evaluate_rag_groundedness(
         "context_relevance_coverage": round(float(np.mean(context_rel_scores)), 4),
         "answer_relevance_overlap": round(float(np.mean(answer_rel_scores)), 4),
         "citation_groundedness": round(float(np.mean(citation_grounding_scores)), 4),
+        "evidence_sufficiency_rate": round(
+            float(np.mean([1.0 if p.evidence_sufficient else 0.0 for p in predictions])), 4
+        ),
     }

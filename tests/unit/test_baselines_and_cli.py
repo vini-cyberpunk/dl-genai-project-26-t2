@@ -66,9 +66,12 @@ def test_baselines_and_experiment_tracker(tmp_path: Path) -> None:
         execution_time_s=0.5,
     )
     tracker.log(rec)
+    tracker.log(rec.model_copy(update={"metrics": {**rec.metrics, "map3": 0.90}}))
     report = tracker.write_markdown_report()
     assert report.exists()
-    assert "unit_exp_1" in report.read_text(encoding="utf-8")
+    report_txt = report.read_text(encoding="utf-8")
+    assert report_txt.count("`unit_exp_1`") == 1
+    assert "0.9000" in report_txt
 
 
 def test_cli_help_succeeds() -> None:

@@ -91,7 +91,7 @@ All experiments below were executed locally on CPU (`11th Gen Intel Core i3-1115
 
 ## 5. End-to-End Answer Quality, Groundedness & Robustness
 
-Evaluated via `EvidenceCrossEncoderScorer` (`cross-encoder/ms-marco-MiniLM-L-6-v2`) over the full 555-doc index so retrieval/context/workflow changes can be measured deterministically without external LLM API keys:
+Evaluated via `EvidenceCrossEncoderScorer` (`cross-encoder/ms-marco-MiniLM-L-6-v2`) over the full 555-doc index so retrieval/context/workflow changes can be measured deterministically without external LLM API keys, alongside live hosted Gemini benchmarks (`gemini-3.5-flash-lite` and fallback `gemini-3.1-flash-lite`):
 
 | Experiment | Split (N) | MAP@3 | Top-1 | Top-3 | Faithfulness | Citation Val. | Rewrite Rate | Mean ms |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -113,4 +113,23 @@ Evaluated via `EvidenceCrossEncoderScorer` (`cross-encoder/ms-marco-MiniLM-L-6-v
 3. **Threshold Calibration Made Agentic Routing Useful:** At an uncalibrated threshold of `-2.0`, the LangGraph rewrite gate fired on `0%` of `val` questions (min top rerank logit was `-1.469`). Calibrating `evidence_score_threshold = 2.0` activated rewrites on `15.4%` (`6/39`) of low-evidence queries, raising Top-1 accuracy (`0.5385 -> 0.5641`), MAP@3 (`0.6709 -> 0.6838`), and faithfulness (`0.5625 -> 0.5665`).
 4. **Reranking Clean Prompt vs. Option-Contrast Query:** Reranking with `clean_prompt` alone nudged doc MRR (`0.9615 -> 0.9701`) but lowered end-to-end MAP@3 (`0.6709 -> 0.6282`), showing that option-contrast terms keep option-disambiguating passages inside the top-4 context window.
 5. **Perturbation Consistency:** Across 39 paired canonical vs. wrapper/synonym-perturbed `val` questions, Top-1 agreement was **`94.87%`** and exact Top-3 ordering agreement was **`92.31%`**.
-6. **Hosted LLM Status:** Live hosted inference (`GroqProvider` with `llama-3.1-8b-instant` / `openai/gpt-oss-20b`) is fully implemented and verified via unit/mock tests, but live Groq benchmark runs were not executed here because `GROQ_API_KEY` is not configured in this environment.
+
+---
+
+## 6. Live Hosted Gemini Benchmarks & Kaggle Submission Generation
+
+Evaluated live against the Gemini API (`configs/default.yaml`: `requests_per_minute: 14.0`, `abstain_on_low_evidence: false`, `evidence_score_threshold: 2.0`, automatic daily-quota failover `gemini-3.5-flash-lite -> gemini-3.1-flash-lite`):
+
+| Experiment | Split (N) | MAP@3 | Top-1 | Top-3 | Citation Valid | Evidence Suff. | Rewrite Rate | Mean ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `gemini_35_lite_closed_book_val` | `val` (39) | 0.8974 | 0.8718 | 0.9231 | — | 1.0000 | 0.0% | 3,495.8 |
+| **`gemini_35_lite_hybrid_agentic_val`** | **`val` (39)** | **0.9573** | **0.9231** | **1.0000** | **1.0000** | 0.8462 | 15.4% | **4,239.0** |
+| `gemini_31_lite_hybrid_agentic_val` | `val` (39) | **0.9573** | **0.9231** | **1.0000** | **1.0000** | 0.9231 | 15.4% | 22,060.6 |
+| `gemini_31_lite_closed_book_test_dev` | `test_dev` (40) | 0.9333 | 0.8750 | 1.0000 | — | 1.0000 | 0.0% | 11,012.0 |
+| **`gemini_35_lite_hybrid_agentic_test_dev`** | **`test_dev` (40)** | **1.0000** | **1.0000** | **1.0000** | **1.0000** | 0.6250 | 22.5% | **3,963.3** |
+
+**Key Findings from Live Gemini Telemetry:**
+1. **RAG vs. Closed-Book on Hosted LLMs:** Hybrid Agentic RAG improved `gemini-3.5-flash-lite` on `val` from **`0.8974` -> `0.9573` MAP@3** (`+6.0 pts`, lifting Top-3 accuracy to `100%`) and lifted `test_dev` from `0.9333` closed-book (`gemini-3.1-flash-lite`) to **`1.0000` MAP@3** (`40/40` exact Top-1).
+2. **Abstention Gate Telemetry Bug Caught in Live Run:** An initial run zeroed out answers whenever `evidence_sufficient=false` even under `abstain_on_low_evidence=false` (`0.9060` on `val`, `0.7750` on `test_dev` despite `0.9550`/`1.0000` conditional MAP@3). Separating `evidence_sufficiency_rate` reporting from ranking abstention recovered full ranked quality (`0.9573` / `1.0000`).
+3. **Deduplication Cache & Quota Failover on `test.csv` (`500` rows):** Exact `(clean_prompt, options A..E)` deduplication cut `500` test rows to **`281`** unique inference queries. `gemini-3.5-flash-lite` completed `258/281` unique queries (`476/500` rows) before reaching its 500-request/day free-tier cap; `GeminiProvider` failed over immediately to `gemini-3.1-flash-lite` (`0` wasted retry sleep) for the remaining `23` queries (`24` rows), producing a validated `submission.csv` with **`0` raw invalid outputs backfilled**.
+4. **Groq Status:** `GroqProvider` remains verified via unit/mock tests; live Groq API runs were not executed because `GROQ_API_KEY` is unset.

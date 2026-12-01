@@ -26,7 +26,9 @@ def build_grounded_mcq_prompt(
         "- Set `evidence_sufficient` to false if the provided chunks lack enough evidence to "
         "justify an answer, while still providing your best-supported candidate ranking if possible.\n"
         if allow_abstention
-        else ""
+        else "- Always populate `ranked_options` with 3 distinct candidate letters from A-E using the "
+        "evidence (and careful factual reasoning if chunks are only partial); set "
+        "`evidence_sufficient` to false whenever chunk support alone is incomplete.\n"
     )
     user_content = (
         f"Retrieved Evidence:\n{context}\n\n"

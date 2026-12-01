@@ -64,7 +64,9 @@ def finalize_llm_prediction(
     """Parse raw LLM text, verify citations against supplied context, and build MCQPrediction."""
     parsed = parse_mcq_output(raw_content)
     valid_cites, cite_rate = validate_citations(parsed.cited_chunk_ids, set(citation_map.keys()))
-    abstained = (not parsed.evidence_sufficient) or (abstain_on_low_evidence and not selected_chunks)
+    abstained = abstain_on_low_evidence and (
+        (not parsed.evidence_sufficient) or (not selected_chunks)
+    )
     formatted = format_top3(
         parsed.ranked_options,
         backfill_for_submission=backfill_for_submission,

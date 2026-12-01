@@ -1,6 +1,6 @@
 # Experiment Comparison Report
 
-Generated: 2026-12-01T16:46:08.373851+00:00
+Generated: 2026-12-01T18:55:28.982403+00:00
 
 | Experiment ID | Split | Retrieval | Reranker | Generator | MAP@3 | Top-1 | Top-3 | Invalid % | Mean ms | Time (s) |
 |---|---|---|---|---|---:|---:|---:|---:|---:|---:|
@@ -18,3 +18,8 @@ Generated: 2026-12-01T16:46:08.373851+00:00
 | `baseline_tfidf_lr_grouped_cv` | `cv5_grouped_2000` | `none` | `none` | `tfidf_logreg` | 0.3855 | 0.2235 | 0.6110 | 0.0% | 0.1 | 5.16 |
 | `hybrid_agentic_thresh2_val` | `val` | `hybrid+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6838 | 0.5641 | 0.8462 | 0.0% | 1871.8 | 73.01 |
 | `perturbation_robustness_val_pairs` | `val_perturbed_pairs` | `hybrid+option_contrast(top4)` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | 0.6453 | 0.5128 | 0.8205 | 0.0% | 1820.7 | 142.91 |
+| `gemini_35_lite_closed_book_val` | `val` | `closed_book` | `none` | `gemini-3.5-flash-lite` | 0.8974 | 0.8718 | 0.9231 | 0.0% | 3495.8 | 136.36 |
+| `gemini_35_lite_hybrid_agentic_val` | `val` | `hybrid+option_contrast` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `gemini-3.5-flash-lite` | 0.9573 | 0.9231 | 1.0000 | 0.0% | 4239.0 | 186.76 |
+| `gemini_35_lite_hybrid_agentic_test_dev` | `test_dev` | `hybrid+option_contrast` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `gemini-3.5-flash-lite` | 1.0000 | 1.0000 | 1.0000 | 0.0% | 3963.3 | 187.51 |
+| `gemini_31_lite_closed_book_test_dev` | `test_dev` | `closed_book` | `none` | `gemini-3.1-flash-lite` | 0.9333 | 0.8750 | 1.0000 | 0.0% | 11012.0 | 440.52 |
+| `gemini_31_lite_hybrid_agentic_val` | `val` | `hybrid+option_contrast` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `gemini-3.1-flash-lite` | 0.9573 | 0.9231 | 1.0000 | 0.0% | 22060.6 | 881.71 |

@@ -10,7 +10,7 @@
 
 ## 1. Project Overview
 
-`rag-mcq-solver` answers five-option scientific and factual multiple-choice questions (`A`–`E`) by retrieving supporting Wikipedia passages via Hybrid search (FAISS dense vectors + BM25Okapi fused with Reciprocal Rank Fusion), reranking candidates with a CrossEncoder, assembling citation-tagged context windows, and ranking the top-3 options (`MAP@3`) using either hosted/local LLMs (Groq, OpenAI-compatible/Ollama, HuggingFace) or a deterministic CPU-friendly CrossEncoder option scorer.
+`rag-mcq-solver` answers five-option scientific and factual multiple-choice questions (`A`–`E`) by retrieving supporting Wikipedia passages via Hybrid search (FAISS dense vectors + BM25Okapi fused with Reciprocal Rank Fusion), reranking candidates with a CrossEncoder, assembling citation-tagged context windows, and ranking the top-3 options (`MAP@3`) using either hosted/local LLMs (Google Gemini, Groq, OpenAI-compatible/Ollama, HuggingFace) or a deterministic CPU-friendly CrossEncoder option scorer.
 
 ## 2. Problem Statement
 
@@ -45,7 +45,7 @@ flowchart LR
     AG -- "low evidence & retries left" --> RW["Query Rewriter<br/>(salient terms + 2x top_k)"]
     RW --> H
     AG -- "sufficient or max retries" --> CA["Context Assembler<br/>(dedup, max 2/doc, [C1..Ck])"]
-    CA --> GEN["Generator / Scorer<br/>(Groq / OpenAI-Compat / HF / CrossEncoder)"]
+    CA --> GEN["Generator / Scorer<br/>(Gemini / Groq / OpenAI-Compat / HF / CrossEncoder)"]
     GEN --> PV["JSON & Citation Verifier"]
     PV -- "invalid JSON & repair left" --> GEN
     PV -- "verified" --> OUT["Structured MCQPrediction<br/>(top3, citations, latency, tokens)"]
@@ -99,7 +99,7 @@ rag-mcq-solver/
 │   └── archive/                  # Historical milestone 1-5 notebooks
 ├── scripts/                      # Standalone runners & latency/ablation scripts
 ├── src/mcq_rag/                  # Packaged source library (CLI, API, RAG core, eval)
-└── tests/                        # Unit & offline integration test suite (18 tests)
+└── tests/                        # Unit & offline integration test suite (20 tests)
 ```
 
 ## 8. Installation Instructions
@@ -122,7 +122,7 @@ cp .env.example .env
 # or LLM_BASE_URL=http://localhost:11434/v1 (for Ollama)
 ```
 
-`configs/default.yaml` configures `generation.provider: "gemini"` (`gemini-2.5-flash`). For zero-API-key local CPU execution, pass `--config configs/experiments/hybrid_agentic_cpu.yaml` (`EvidenceCrossEncoderScorer`).
+`configs/default.yaml` configures `generation.provider: "gemini"` (`gemini-3.5-flash-lite` with 14 RPM sliding-window throttling, `RetryInfo` backoff, and automatic daily-quota failover to `gemini-3.1-flash-lite` / `gemini-flash-lite-latest`). For zero-API-key local CPU execution, pass `--config configs/experiments/hybrid_agentic_cpu.yaml` (`EvidenceCrossEncoderScorer`).
 
 ## 10. Data Preparation
 
@@ -164,9 +164,13 @@ uv run python scripts/run_full_ablations.py
 
 ## 13. Prediction Commands
 
-Generate Kaggle-formatted `ID,Prediction` CSV predictions (explicitly applying deterministic 3-letter formatting only at submission export while reporting any raw invalid outputs):
+Generate Kaggle-formatted `ID,Prediction` CSV predictions with crash-resilient incremental caching and exact `(clean_prompt, options A..E)` deduplication (cutting 500 `test.csv` rows to 281 unique queries):
 
 ```bash
+# Hosted Gemini Hybrid Agentic RAG (configs/default.yaml):
+uv run mcq-rag predict --input data/raw/test.csv --output submission.csv
+
+# Zero-API-key CPU local pipeline:
 uv run mcq-rag predict \
   --input data/raw/test.csv \
   --output submission.csv \
@@ -234,8 +238,19 @@ All measurements below were run on an Intel Core i3-1115G4 CPU (4 threads, no GP
 | **Calibrated Agentic Hybrid (`threshold=2.0`)** | **`val` (39)** | **0.6838** | **0.5641** | **0.8462** | **0.5665** | **15.4%** | **1,871.8** |
 | Hybrid RRF + CrossEncoder (held-out) | `test_dev` (40) | 0.6458 | 0.5250 | 0.8250 | 0.5489 | 5.0% | 5,083.8 |
 
+### Live Hosted LLM Benchmarks (`GeminiProvider` on 555-Doc Index)
+
+| Pipeline (`GeminiProvider`) | Split (N) | MAP@3 | Top-1 | Top-3 | Citation Valid | Rewrite Rate | Mean ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Closed-Book (`gemini-3.5-flash-lite`) | `val` (39) | 0.8974 | 0.8718 | 0.9231 | — | 0.0% | 3,495.8 |
+| **Hybrid Agentic RAG (`gemini-3.5-flash-lite`)** | **`val` (39)** | **0.9573** | **0.9231** | **1.0000** | **1.0000** | 15.4% | **4,239.0** |
+| Hybrid Agentic RAG (`gemini-3.1-flash-lite`) | `val` (39) | **0.9573** | **0.9231** | **1.0000** | **1.0000** | 15.4% | 22,060.6 |
+| Closed-Book (`gemini-3.1-flash-lite`) | `test_dev` (40) | 0.9333 | 0.8750 | 1.0000 | — | 0.0% | 11,012.0 |
+| **Hybrid Agentic RAG (`gemini-3.5-flash-lite`)** | **`test_dev` (40)** | **1.0000** | **1.0000** | **1.0000** | **1.0000** | 22.5% | **3,963.3** |
+
 - **Retrieval Qrel Highlights (Full 555-doc corpus):** Hybrid RRF (`option_contrast`) achieves **`0.9744` MRR**, **`0.9487` HitRate@1**, and **`0.9338` nDCG@5** in `5.59s` across 39 queries; `CrossEncoder` rerank-15 adds **`865.4 ms`** median/mean CPU bottleneck (`84%` of retrieval time).
 - **Perturbation Consistency:** `94.87%` Top-1 agreement and `92.31%` exact Top-3 ordering agreement across paired canonical vs. wrapper/synonym-perturbed validation questions.
+- **Test Submission Generation (`submission.csv`):** Validated `500/500` rows matching `data/raw/sample_submission.csv` (`0` invalid outputs backfilled, `476` served by `gemini-3.5-flash-lite` + `24` automatic daily-quota failover rows served by `gemini-3.1-flash-lite`).
 - **Historical Kaggle Baseline Note:** `notebooks/experiments/rag-llm.ipynb` recorded `0.67248` Public / `0.72222` Private MAP@3 for its train-KB v1 run; the original README's `0.754` figure lacks reproducible validation provenance in the repository.
 
 ## 16. Benchmark Methodology
@@ -246,13 +261,13 @@ All measurements below were run on an Intel Core i3-1115G4 CPU (4 threads, no GP
 
 ## 17. Limitations
 
-- **Live Hosted LLM Runs Not Executed Here:** `GeminiProvider` (`gemini-2.5-flash`), `GroqProvider`, and `OpenAICompatibleProvider` are implemented and verified with unit/mock tests, but live hosted API evaluations were not run in this environment because `GEMINI_API_KEY` and `GROQ_API_KEY` are unset.
+- **Groq API Key Unset:** Live hosted evaluations were executed on `GeminiProvider` (`gemini-3.5-flash-lite` and `gemini-3.1-flash-lite`). `GroqProvider` (`llama-3.1-8b-instant` / `openai/gpt-oss-20b`) and `OpenAICompatibleProvider` are implemented and verified with unit/mock tests, but live Groq runs were not executed locally because `GROQ_API_KEY` is unset.
 - **CrossEncoder CPU Bottleneck:** `cross-encoder/ms-marco-MiniLM-L-6-v2` accounts for ~84% of retrieval latency (`865 ms` per 15-pair rerank) on an Intel i3 CPU.
-- **Corpus Size & Granularity:** Retrieval qrels are document-level over the 555-article Wikipedia snapshot rather than span-level offsets, and the CrossEncoder option scorer evaluates lexical/entailment fit rather than free-form generative reasoning.
+- **Corpus Size & Granularity:** Retrieval qrels are document-level over the 555-article Wikipedia snapshot rather than span-level offsets.
 - **Remote Rename Pending Auth:** GitHub repository name `vini-cyberpunk/rag-mcq-solver` was verified available (HTTP 404), but remote renaming and push require owner GitHub authentication.
 
 ## 18. Future Development
 
-- Benchmark live `GeminiProvider` (`gemini-2.5-flash`) / `GroqProvider` closed-book vs. Hybrid RAG once an API key is supplied in `.env`.
+- Optionally benchmark live `GroqProvider` / local Ollama (`qwen2.5:3b`) models alongside our Gemini and CPU baselines.
 - Add ONNX Runtime / OpenVINO export for `ms-marco-MiniLM-L-6-v2` to cut CPU reranking latency below `200 ms`.
 - Add span-level answer extraction highlights and automated NLI faithfulness scoring.

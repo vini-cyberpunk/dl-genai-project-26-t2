@@ -5,7 +5,7 @@
 ## 1. Design Principles
 
 1. **Leak-Free Grounded Evaluation First:** Every modeling and retrieval choice is validated on canonically deduplicated, grouped splits and verified retrieval qrels (`data/eval/`).
-2. **CPU-Portable & Offline-Testable:** Designed to build indices, evaluate retrieval, run unit/integration tests, and serve requests cleanly on a modest CPU-only Linux laptop (Intel i3, 14 GB RAM) while supporting hosted LLM inference (Groq / OpenAI-compatible) or local servers (Ollama).
+2. **CPU-Portable & Offline-Testable:** Designed to build indices, evaluate retrieval, run unit/integration tests, and serve requests cleanly on a modest CPU-only Linux laptop (Intel i3, 14 GB RAM) while supporting hosted LLM inference (Gemini / Groq / OpenAI-compatible) or local servers (Ollama).
 3. **Provenance & Observability:** Documents, chunks, citations, token counts, invalid outputs, abstentions, and latencies are tracked end-to-end with typed Pydantic schemas.
 4. **Justified Complexity:** Compare single-pass Hybrid RAG against conditional LangGraph agentic workflows empirically rather than adding agents reflexively.
 
@@ -27,7 +27,7 @@ flowchart LR
     AG -- "low score & retries left" --> RW["Query Rewriter<br/>(keywords + option contrast)"]
     RW --> H
     AG -- "sufficient or max retries" --> CA["Context Assembler<br/>(dedup, diversity cap, [C1..Ck] tags)"]
-    CA --> GEN["Grounded Generator / Scorer<br/>(Groq / OpenAI-Compat / HF / CrossEncoder)"]
+    CA --> GEN["Grounded Generator / Scorer<br/>(Gemini / Groq / OpenAI-Compat / HF / CrossEncoder)"]
     GEN --> PV["Schema & Citation Verifier"]
     PV -- "invalid JSON & repair left" --> GEN
     PV -- "verified" --> OUT["Structured Result<br/>(top3, citations, abstained, latency)"]
@@ -75,5 +75,5 @@ Instead of unvalidated `pickle` blobs, persisted indices in `data/knowledge_base
 | Wikipedia rate limit / crash mid-build | Per-query JSONL cache (`wiki_cache.jsonl`) + exponential backoff; restart resumes seamlessly |
 | `top_k > ntotal` or empty FAISS index | `FAISSRetriever` clamps `k = min(top_k, ntotal)`, filters `-1` indices, returns `[]` on empty index |
 | LLM outputs prose or malformed JSON | Strict `parse_mcq_output` records `invalid_output_rate` and triggers repair; never silently fabricates `"A B C"` in eval |
-| Groq API 429 rate-limit / timeout | Token-aware retry with backoff + configurable timeout + clean HTTP error handling |
+| LLM 429 / 503 / daily quota cap | `GeminiProvider` enforces a 61s sliding-window RPM guard, parses Google `RetryInfo` / `Retry-After`, and fails over on per-day quota exhaustion (`fallback_models`) without wasted retry sleeps; `GroqProvider` / `OpenAICompatibleProvider` retry with exponential backoff |
 | Duplicate paraphrase data leakage | Canonical clustering + `GroupKFold` / grouped split enforcement |

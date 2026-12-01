@@ -89,11 +89,13 @@ class GenerationConfig(BaseModel):
         "cross_encoder_scorer",
         "mock",
     ] = "gemini"
-    model_name: str = "gemini-2.5-flash"
+    model_name: str = "gemini-3.5-flash-lite"
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    max_tokens: int = Field(default=300, ge=16, le=4096)
+    max_tokens: int = Field(default=1024, ge=16, le=8192)
     timeout_seconds: float = Field(default=30.0, gt=0.0)
-    max_retries: int = Field(default=3, ge=0, le=10)
+    max_retries: int = Field(default=6, ge=0, le=12)
+    requests_per_minute: float | None = Field(default=None, gt=0.0)
+    fallback_models: list[str] = Field(default_factory=list)
     base_url: str | None = None
 
 

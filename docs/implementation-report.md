@@ -22,7 +22,7 @@ Implemented a packaged, CPU-portable, evaluation-driven **Hybrid RAG** system (`
 - **Canonical Clustering & Grouped Splitting:** Union-Find clustering (`jaccard >= 0.70`) + `StratifiedGroupKFold` keyed by `canonical_id` (`C000`–`C199`).
 - **Provenance-Preserving Ingestion:** `httpx`-based MediaWiki API client with single-title full-article extracts, scaffolding-stripped keyword queries, exponential-backoff retries, and restart-safe JSONL caching.
 - **Pluggable Chunking & Hybrid Retrieval:** Four comparable chunkers (`legacy_sentence`, `sentence_window`, `recursive_token`, `parent_child`), dense FAISS `IndexFlatIP` + sparse `BM25Okapi` fused via RRF ($k_0 = 60$), option-contrast query construction, and `IndexStore` manifest validation.
-- **Diverse Multi-Chunk Reranking & Grounded Generation:** `CrossEncoderReranker` + `ContextAssembler` (deduplication, per-doc cap, word budget, `[C1..Ck]` tags), strict JSON schema parser with zero silent fabrication, and provider abstraction (`GroqProvider`, `OpenAICompatibleProvider`, CPU-safe `HuggingFaceLocalProvider`, `MockLLMProvider`, plus zero-LLM `EvidenceCrossEncoderScorer`).
+- **Diverse Multi-Chunk Reranking & Grounded Generation:** `CrossEncoderReranker` + `ContextAssembler` (deduplication, per-doc cap, word budget, `[C1..Ck]` tags), strict JSON schema parser with zero silent fabrication, and provider abstraction (`GeminiProvider` with RPM pacing + `RetryInfo` + daily-quota `fallback_models`, `GroqProvider`, `OpenAICompatibleProvider`, CPU-safe `HuggingFaceLocalProvider`, `MockLLMProvider`, plus zero-LLM `EvidenceCrossEncoderScorer`).
 - **True Conditional LangGraph Workflow vs. Single-Pass Pipeline:** Both modes consume assembled graph context once and support empirical comparison, with node-only state mutations for evidence-gated query rewriting and JSON schema repair.
 - **Deployment Surfaces:** Unified `mcq-rag` Typer CLI + lean FastAPI service (`/health`, `/ready`, `/solve`) + Dockerfile.
 
@@ -44,7 +44,7 @@ Implemented a packaged, CPU-portable, evaluation-driven **Hybrid RAG** system (`
 - `src/mcq_rag/` package (38 typed source files across `config`, `utils`, `ingestion`, `chunking`, `embeddings`, `retrieval`, `reranking`, `generation`, `workflows`, `evaluation`, `api`, `cli.py`, `schemas.py`).
 - `scripts/` (`audit_dataset.py`, `build_index.py`, `run_eval.py`, `predict.py`, `benchmark_latency.py`, `run_full_ablations.py`).
 - `data/processed/` canonical grouped splits + `data/eval/retrieval_qrels.jsonl` (39 verified `val` qrels).
-- `tests/` (18 offline unit & integration tests with mocks/fixtures, zero HF downloads required).
+- `tests/` (20 offline unit & integration tests with mocks/fixtures, zero HF downloads required).
 - `.github/workflows/ci.yml`, `Makefile`, `Dockerfile`, `.env.example`, and full `docs/`.
 
 ## 6. Experiments Performed & Actual Measured Results
@@ -60,12 +60,16 @@ All measured results are detailed in [`docs/experiments.md`](experiments.md) and
   - Held-out `test_dev` (40 canonical): **`0.6458` MAP@3 (`0.5250` Top-1, `0.8250` Top-3)**
   - Paired perturbation consistency: **`94.87%` Top-1 / `92.31%` Top-3 exact agreement**
 
+- **Live Hosted Gemini Evaluations (`gemini-3.5-flash-lite` & `gemini-3.1-flash-lite`):**
+  - `val` (39 canonical): Closed-book `0.8974` MAP@3 (`0.8718` Top-1, `0.9231` Top-3) -> **Hybrid Agentic RAG `0.9573` MAP@3 (`0.9231` Top-1, `1.0000` Top-3, `1.0000` citation validity, `0.0%` invalid outputs)** (identical `0.9573` MAP@3 verified on `gemini-3.1-flash-lite`).
+  - `test_dev` (40 canonical): Closed-book (`gemini-3.1-flash-lite`) `0.9333` MAP@3 (`0.8750` Top-1) -> **Hybrid Agentic RAG (`gemini-3.5-flash-lite`) `1.0000` MAP@3 (`1.0000` Top-1, `1.0000` Top-3)**.
+- **Full 500-Row Kaggle Test Prediction (`submission.csv`):** Executed via `mcq-rag predict --input data/raw/test.csv --output submission.csv` with exact prompt+option deduplication (`500` rows -> `281` unique queries) and automatic daily-quota failover (`476` `gemini-3.5-flash-lite` + `24` `gemini-3.1-flash-lite` rows), validated `500/500` rows matching `data/raw/sample_submission.csv` with `0` invalid outputs backfilled.
+
 ## 7. What Remains Incomplete / External Requirements
 
-1. **Live Groq / Hosted LLM Benchmark:** `GROQ_API_KEY` is not set in this environment; live `GroqProvider` (`llama-3.1-8b-instant` / `openai/gpt-oss-20b`) runs against `val`/`test_dev` could not be executed here (code, retries, schema validation, and mock tests are verified).
+1. **Live Groq API Run:** `GROQ_API_KEY` is not set in this environment (hosted evaluation was switched to `GEMINI_API_KEY` per user request; `GroqProvider` code, retries, schema validation, and mock tests are verified).
 2. **GitHub Remote Repository Rename:** `gh` CLI and GitHub push credentials are unavailable in this environment. Name availability (`vini-cyberpunk/rag-mcq-solver` -> HTTP 404) was verified; the remote rename and `git remote set-url` remain to be executed by the owner.
-3. **Full 500-Row Kaggle Submission:** Only a 5-row CLI smoke prediction run was executed (and cleaned up) since Kaggle test labels are withheld.
-4. **Slow Neural Test Suite & Optional `[local-llm]`:** `HuggingFaceLocalProvider` was not benchmarked live with a multi-billion parameter checkpoint due to CPU-only hardware constraints.
+3. **Slow Neural Test Suite & Optional `[local-llm]`:** `HuggingFaceLocalProvider` was not benchmarked live with a multi-billion parameter checkpoint due to CPU-only hardware constraints.
 
 ## 8. How to Run Everything
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -12,7 +13,7 @@ import typer
 import uvicorn
 
 from mcq_rag.api.app import build_runtime_solver, create_app
-from mcq_rag.config.settings import load_config
+from mcq_rag.config.settings import AppConfig, load_config
 from mcq_rag.embeddings.embedder import build_embedder
 from mcq_rag.evaluation.metrics import compute_mcq_metrics, compute_retrieval_metrics
 from mcq_rag.evaluation.rag_eval import evaluate_rag_groundedness
@@ -25,8 +26,14 @@ from mcq_rag.ingestion.dataset import (
     write_processed_splits,
 )
 from mcq_rag.ingestion.wikipedia import WikipediaIngestor, load_documents_jsonl
-from mcq_rag.reranking.reranker import CrossEncoderReranker, NoOpReranker, build_reranker
+from mcq_rag.reranking.reranker import (
+    BaseReranker,
+    CrossEncoderReranker,
+    NoOpReranker,
+    build_reranker,
+)
 from mcq_rag.retrieval.index_store import IndexStore
+from mcq_rag.schemas import MCQQuestion
 from mcq_rag.utils.logging import configure_logging
 from mcq_rag.utils.seeding import set_global_seed
 from mcq_rag.workflows.agent_graph import AgenticMCQWorkflow
@@ -138,34 +145,41 @@ def evaluate(
         raise ValueError(f"No questions found for split={split!r}")
 
     t0 = time.perf_counter()
-    embedder = build_embedder(cfg.embedding)
-    bundle = IndexStore.load(embedder=embedder, config=cfg)
-    reranker = build_reranker(cfg.reranking)
-
-    if cfg.generation.provider == "cross_encoder_scorer":
-        scorer_reranker = (
-            reranker
-            if isinstance(reranker, CrossEncoderReranker)
-            else CrossEncoderReranker(cfg.reranking.model_name)
-        )
-        scorer = EvidenceCrossEncoderScorer(scorer_reranker)
-        if cfg.workflow.mode == "agentic" and not closed_book:
-            preds = AgenticMCQWorkflow(
-                bundle.hybrid, reranker, cfg, option_scorer=scorer
-            ).run_batch(eval_qs)
-        else:
-            pipe = SinglePassRAGPipeline(bundle.hybrid, reranker, cfg, option_scorer=scorer)
-            preds = [pipe.run(q, closed_book=closed_book) for q in eval_qs]
-    else:
+    reranker: BaseReranker | None = None
+    if closed_book and cfg.generation.provider != "cross_encoder_scorer":
         llm = build_llm_provider(cfg.generation, env)
-        if cfg.workflow.mode == "agentic" and not closed_book:
-            preds = AgenticMCQWorkflow(
-                bundle.hybrid, reranker, cfg, llm_provider=llm
-            ).run_batch(eval_qs)
+        preds = SinglePassRAGPipeline(None, None, cfg, llm_provider=llm).run_batch(
+            eval_qs, closed_book=True
+        )
+    else:
+        embedder = build_embedder(cfg.embedding)
+        bundle = IndexStore.load(embedder=embedder, config=cfg)
+        reranker = build_reranker(cfg.reranking)
+
+        if cfg.generation.provider == "cross_encoder_scorer":
+            scorer_reranker = (
+                reranker
+                if isinstance(reranker, CrossEncoderReranker)
+                else CrossEncoderReranker(cfg.reranking.model_name)
+            )
+            scorer = EvidenceCrossEncoderScorer(scorer_reranker)
+            if cfg.workflow.mode == "agentic" and not closed_book:
+                preds = AgenticMCQWorkflow(
+                    bundle.hybrid, reranker, cfg, option_scorer=scorer
+                ).run_batch(eval_qs)
+            else:
+                pipe = SinglePassRAGPipeline(bundle.hybrid, reranker, cfg, option_scorer=scorer)
+                preds = [pipe.run(q, closed_book=closed_book) for q in eval_qs]
         else:
-            preds = SinglePassRAGPipeline(
-                bundle.hybrid, reranker, cfg, llm_provider=llm
-            ).run_batch(eval_qs, closed_book=closed_book)
+            llm = build_llm_provider(cfg.generation, env)
+            if cfg.workflow.mode == "agentic" and not closed_book:
+                preds = AgenticMCQWorkflow(
+                    bundle.hybrid, reranker, cfg, llm_provider=llm
+                ).run_batch(eval_qs)
+            else:
+                preds = SinglePassRAGPipeline(
+                    bundle.hybrid, reranker, cfg, llm_provider=llm
+                ).run_batch(eval_qs, closed_book=closed_book)
 
     elapsed = round(time.perf_counter() - t0, 3)
     merged_metrics: dict[str, float] = {
@@ -200,7 +214,11 @@ def evaluate(
         embedding_model="none" if closed_book else cfg.embedding.model_name,
         chunking_strategy="none" if closed_book else cfg.chunking.strategy,
         retrieval_method="closed_book" if closed_book else f"{cfg.retrieval.mode}+{cfg.retrieval.query_mode}",
-        reranker_model="none" if isinstance(reranker, NoOpReranker) else reranker.model_name,
+        reranker_model=(
+            "none"
+            if (reranker is None or isinstance(reranker, NoOpReranker))
+            else reranker.model_name
+        ),
         generation_model=cfg.generation.model_name,
         workflow_mode="closed_book" if closed_book else cfg.workflow.mode,
         metrics=merged_metrics,
@@ -212,6 +230,23 @@ def evaluate(
     typer.echo(json.dumps({"experiment_file": str(out_file), "metrics": merged_metrics}, indent=2))
 
 
+def _prediction_cache_key(question: MCQQuestion, cfg: AppConfig) -> str:
+    """Stable hash of stripped prompt, options, and active inference configuration."""
+    payload = {
+        "clean_prompt": question.clean_prompt,
+        "options": [question.options[k] for k in ("A", "B", "C", "D", "E")],
+        "provider": cfg.generation.provider,
+        "model": cfg.generation.model_name,
+        "workflow_mode": cfg.workflow.mode,
+        "evidence_score_threshold": cfg.workflow.evidence_score_threshold,
+        "retrieval_mode": cfg.retrieval.mode,
+        "query_mode": cfg.retrieval.query_mode,
+        "reranking_enabled": cfg.reranking.enabled,
+        "index_name": cfg.data.index_name,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 @app.command("predict")
 def predict(
     input_csv: Annotated[Path, typer.Option("--input", help="Input MCQ CSV path")],
@@ -220,6 +255,10 @@ def predict(
     ),
     config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config")] = None,
     limit: Annotated[int | None, typer.Option("--limit", help="Optional row limit")] = None,
+    cache_path: Annotated[Path, typer.Option("--cache-path", help="Incremental cache JSONL")] = Path(
+        "artifacts/cache/predict_cache.jsonl"
+    ),
+    no_cache: Annotated[bool, typer.Option("--no-cache", help="Disable dedup/resume cache")] = False,
 ) -> None:
     """Run RAG predictions on an MCQ CSV and export Kaggle-formatted predictions."""
     cfg, _ = load_config(config)
@@ -230,19 +269,52 @@ def predict(
     if limit is not None:
         questions = questions[:limit]
 
+    cache: dict[str, tuple[str, bool]] = {}
+    if not no_cache and cache_path.exists():
+        with cache_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    rec = json.loads(line)
+                    cache[str(rec["key"])] = (str(rec["formatted_top3"]), bool(rec["is_valid_output"]))
+
     solver = build_runtime_solver(cfg)
     output_csv.parent.mkdir(parents=True, exist_ok=True)
+    if not no_cache:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
 
     rows_out: list[dict[str, str]] = []
     invalid_count = 0
+    cache_hits = 0
     total = len(questions)
-    for idx, q in enumerate(questions, start=1):
-        pred = solver.run(q, backfill_for_submission=True)
-        if not pred.is_valid_output:
-            invalid_count += 1
-        rows_out.append({"ID": q.question_id, "Prediction": pred.formatted_top3})
-        if idx % 25 == 0 or idx == total:
-            typer.echo(f"Predicted {idx}/{total} (raw invalid: {invalid_count})")
+
+    cache_fh = cache_path.open("a", encoding="utf-8") if not no_cache else None
+    try:
+        for idx, q in enumerate(questions, start=1):
+            key = _prediction_cache_key(q, cfg) if not no_cache else ""
+            if not no_cache and key in cache:
+                formatted_top3, is_valid = cache[key]
+                cache_hits += 1
+            else:
+                pred = solver.run(q, backfill_for_submission=True)
+                formatted_top3 = pred.formatted_top3
+                is_valid = pred.is_valid_output
+                if not no_cache and cache_fh is not None and is_valid:
+                    cache[key] = (formatted_top3, is_valid)
+                    cache_fh.write(
+                        json.dumps({"key": key, "formatted_top3": formatted_top3, "is_valid_output": is_valid})
+                        + "\n"
+                    )
+                    cache_fh.flush()
+            if not is_valid:
+                invalid_count += 1
+            rows_out.append({"ID": q.question_id, "Prediction": formatted_top3})
+            if idx % 25 == 0 or idx == total:
+                typer.echo(
+                    f"Predicted {idx}/{total} (cache_hits: {cache_hits}, raw invalid: {invalid_count})"
+                )
+    finally:
+        if cache_fh is not None:
+            cache_fh.close()
 
     with output_csv.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=["ID", "Prediction"])
@@ -251,7 +323,7 @@ def predict(
 
     typer.echo(
         f"Saved {len(rows_out)} predictions to {output_csv} "
-        f"(raw invalid outputs backfilled: {invalid_count})"
+        f"(cache_hits: {cache_hits}, raw invalid outputs backfilled: {invalid_count})"
     )
 
 

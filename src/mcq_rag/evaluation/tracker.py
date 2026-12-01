@@ -78,8 +78,12 @@ class ExperimentTracker:
         return records
 
     def write_markdown_report(self, filename: str = "comparison_report.md") -> Path:
-        """Render all recorded experiments into a side-by-side Markdown comparison table."""
-        records = self.load_all()
+        """Render the latest record per experiment_id into a Markdown comparison table."""
+        latest_by_id: dict[str, ExperimentRecord] = {}
+        for rec in self.load_all():
+            latest_by_id.pop(rec.experiment_id, None)
+            latest_by_id[rec.experiment_id] = rec
+        records = list(latest_by_id.values())
         out_path = self.output_dir / filename
         lines = [
             "# Experiment Comparison Report",

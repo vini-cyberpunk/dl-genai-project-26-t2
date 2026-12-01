@@ -76,32 +76,67 @@ def test_providers_validate_credentials_and_retry() -> None:
         GroqProvider(GenerationConfig(provider="groq"), EnvSettings(GROQ_API_KEY=None))
 
     gemini_attempts = {"n": 0}
+    gemini_sleeps: list[float] = []
 
     def gemini_handler(req: httpx.Request) -> httpx.Response:
         gemini_attempts["n"] += 1
         assert req.headers.get("x-goog-api-key") == "test-gemini-key"
         if gemini_attempts["n"] == 1:
-            return httpx.Response(429, text="rate limit")
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "code": 429,
+                        "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "2s"}],
+                    }
+                },
+            )
         return httpx.Response(
             200,
             json={
-                "candidates": [{"content": {"parts": [{"text": '{"ranked_options": ["C", "A", "B"]}'}]}}],
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "internal thought", "thought": True},
+                                {"text": '{"ranked_options": ["C", "A", "B"]}'},
+                            ]
+                        }
+                    }
+                ],
                 "usageMetadata": {"promptTokenCount": 15, "candidatesTokenCount": 9, "totalTokenCount": 24},
             },
         )
 
+    fake_clock = {"t": 0.0}
+
+    def advance_sleep(secs: float) -> None:
+        gemini_sleeps.append(secs)
+        fake_clock["t"] += secs
+
     gemini_provider = GeminiProvider(
-        config=GenerationConfig(provider="gemini", model_name="gemini-2.5-flash", max_retries=2),
+        config=GenerationConfig(
+            provider="gemini",
+            model_name="gemini-3.5-flash-lite",
+            max_retries=2,
+            requests_per_minute=2.0,
+        ),
         env=EnvSettings(GEMINI_API_KEY="test-gemini-key"),
         transport=httpx.MockTransport(gemini_handler),
+        clock=lambda: fake_clock["t"],
+        sleep_fn=advance_sleep,
     )
     g_resp = gemini_provider.generate([
         {"role": "system", "content": "Answer JSON."},
         {"role": "user", "content": "Question"},
     ])
     assert gemini_attempts["n"] == 2
+    assert gemini_sleeps[0] == pytest.approx(3.5)  # 2.0s RetryInfo + 1.5s safety margin
     assert g_resp.total_tokens == 24
     assert '"C"' in g_resp.content
+    # Third call in the same 61s window triggers proactive RPM throttle sleep
+    gemini_provider.generate([{"role": "user", "content": "Second"}])
+    assert len(gemini_sleeps) == 2 and gemini_sleeps[1] > 50.0
 
     attempts = {"n": 0}
 
@@ -174,3 +209,89 @@ def test_metrics_and_groundedness_calculations() -> None:
 
     rag_eval = evaluate_rag_groundedness(qs, preds)
     assert "faithfulness_lexical_support" in rag_eval
+
+
+def test_finalize_prediction_respects_abstain_on_low_evidence_flag() -> None:
+    from mcq_rag.workflows.pipeline import finalize_llm_prediction
+
+    q = MCQQuestion(
+        question_id="1",
+        prompt="What causes dust reddening?",
+        options={k: f"Option {k}" for k in "ABCDE"},
+        answer="C",
+    )
+    raw = '{"ranked_options": ["C", "A", "B"], "evidence_sufficient": false, "cited_chunk_ids": [], "rationale": "Partial evidence"}'
+    forced_rank = finalize_llm_prediction(
+        question=q,
+        raw_content=raw,
+        selected_chunks=[],
+        citation_map={},
+        prompt_tokens=10,
+        completion_tokens=10,
+        total_tokens=20,
+        estimated_cost_usd=0.0,
+        latency_ms=5.0,
+        used_query="dust",
+        abstain_on_low_evidence=False,
+    )
+    assert not forced_rank.abstained
+    assert compute_mcq_metrics([q], [forced_rank])["map3"] == pytest.approx(1.0)
+
+    abstained_pred = finalize_llm_prediction(
+        question=q,
+        raw_content=raw,
+        selected_chunks=[],
+        citation_map={},
+        prompt_tokens=10,
+        completion_tokens=10,
+        total_tokens=20,
+        estimated_cost_usd=0.0,
+        latency_ms=5.0,
+        used_query="dust",
+        abstain_on_low_evidence=True,
+    )
+    assert abstained_pred.abstained
+    assert compute_mcq_metrics([q], [abstained_pred])["map3"] == pytest.approx(0.0)
+
+
+def test_gemini_daily_quota_fails_over_without_retry_sleep() -> None:
+    calls: list[str] = []
+    sleeps: list[float] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(str(req.url))
+        if "gemini-3.5-flash-lite" in str(req.url):
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "code": 429,
+                        "message": "Quota exceeded: Generate content requests per day limit exceeded on Free Tier",
+                        "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "75s"}],
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": '{"ranked_options": ["D", "A", "B"]}'}]}}],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15},
+            },
+        )
+
+    provider = GeminiProvider(
+        config=GenerationConfig(
+            provider="gemini",
+            model_name="gemini-3.5-flash-lite",
+            fallback_models=["gemini-3.1-flash-lite"],
+            max_retries=4,
+        ),
+        env=EnvSettings(GEMINI_API_KEY="test-gemini-key"),
+        transport=httpx.MockTransport(handler),
+        sleep_fn=sleeps.append,
+    )
+    resp = provider.generate([{"role": "user", "content": "hi"}])
+    assert provider.model_name == "gemini-3.1-flash-lite"
+    assert resp.model_name == "gemini-3.1-flash-lite"
+    assert sleeps == []
+    assert len(calls) == 2

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -17,9 +19,10 @@ logger = get_logger(__name__)
 
 # Approximate USD per 1M tokens for common hosted models (input, output). Free-tier / local = 0.0.
 _MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-3.1-flash-lite": (0.10, 0.40),
+    "gemini-3.8-flash": (0.15, 0.60),
     "gemini-2.5-flash": (0.15, 0.60),
-    "gemini-2.5-flash-lite": (0.10, 0.40),
-    "gemini-2.5-pro": (1.25, 10.00),
     "llama-3.1-8b-instant": (0.05, 0.08),
     "llama-3.3-70b-versatile": (0.59, 0.79),
     "openai/gpt-oss-20b": (0.10, 0.50),
@@ -121,6 +124,63 @@ class GroqProvider:
         raise last_exc
 
 
+def _parse_duration_seconds(raw: str) -> float | None:
+    """Parse durations like '42s', '42.5s', '500ms', or '45' into seconds."""
+    text = raw.strip()
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(ms|s)?", text)
+    if not match:
+        return None
+    val = float(match.group(1))
+    return val / 1000.0 if match.group(2) == "ms" else val
+
+
+def _extract_retry_delay_seconds(response: httpx.Response) -> float | None:
+    """Extract Retry-After or Google RPC RetryInfo delay from HTTP error responses."""
+    retry_after = response.headers.get("Retry-After")
+    if retry_after:
+        parsed = _parse_duration_seconds(retry_after)
+        if parsed is not None:
+            return parsed
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    details = payload.get("error", {}).get("details", [])
+    if isinstance(details, list):
+        for item in details:
+            if isinstance(item, dict) and "retryDelay" in item:
+                parsed = _parse_duration_seconds(str(item["retryDelay"]))
+                if parsed is not None:
+                    return parsed
+    return None
+
+
+def _is_daily_quota_error(response: httpx.Response) -> bool:
+    """Detect non-recoverable per-day quota exhaustion on HTTP 429 responses."""
+    if response.status_code != 429:
+        return False
+    text_lower = response.text.lower()
+    if "per day" in text_lower or "perday" in text_lower:
+        return True
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    details = payload.get("error", {}).get("details", [])
+    if isinstance(details, list):
+        for item in details:
+            if not isinstance(item, dict):
+                continue
+            for v in item.get("violations", []) if isinstance(item.get("violations"), list) else []:
+                if isinstance(v, dict) and "perday" in str(v.get("quotaId", "")).lower():
+                    return True
+    return False
+
+
+class _DailyQuotaExhaustedError(httpx.HTTPStatusError):
+    """Raised immediately when a model's daily quota is exhausted and no fallback remains."""
+
+
 class GeminiProvider:
     """Google Gemini API provider using native generateContent REST endpoint via httpx."""
 
@@ -132,6 +192,8 @@ class GeminiProvider:
         config: GenerationConfig,
         env: EnvSettings,
         transport: httpx.BaseTransport | None = None,
+        clock: Callable[[], float] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
         api_key = env.gemini_api_key or env.google_api_key
         if not api_key:
@@ -140,9 +202,64 @@ class GeminiProvider:
             )
         self.api_key = api_key
         self.config = config
-        self.model_name = config.model_name
+        self._model_candidates = [config.model_name] + [
+            m for m in config.fallback_models if m and m != config.model_name
+        ]
+        self._model_idx = 0
+        self.model_name = self._model_candidates[0]
         self.endpoint = self._ENDPOINT_TMPL.format(model=self.model_name)
+        self._has_custom_transport = transport is not None
+        self._clock = clock or time.monotonic
+        self._sleep = sleep_fn or time.sleep
+        self._request_timestamps: deque[float] = deque()
         self._client = httpx.Client(timeout=config.timeout_seconds, transport=transport)
+
+    def _advance_fallback_model(self, reason: str) -> bool:
+        """Switch to next configured fallback model (if any) and reset RPM window."""
+        if self._model_idx + 1 >= len(self._model_candidates):
+            return False
+        prev = self.model_name
+        self._model_idx += 1
+        self.model_name = self._model_candidates[self._model_idx]
+        self.endpoint = self._ENDPOINT_TMPL.format(model=self.model_name)
+        self._request_timestamps.clear()
+        logger.warning("Failing over Gemini model %s -> %s (%s)", prev, self.model_name, reason)
+        return True
+
+    def _wait_for_rpm_slot(self) -> None:
+        """Throttle requests using a 61-second sliding window when requests_per_minute is set."""
+        rpm = self.config.requests_per_minute
+        if rpm is None:
+            return
+        max_calls = max(1, int(rpm))
+        window_seconds = 61.0
+        now = self._clock()
+        while self._request_timestamps and (now - self._request_timestamps[0]) >= window_seconds:
+            self._request_timestamps.popleft()
+        if len(self._request_timestamps) >= max_calls:
+            wait_s = max(0.05, window_seconds - (now - self._request_timestamps[0]) + 0.1)
+            logger.info(
+                "Gemini RPM limit guard (%d/%.0fs): sleeping %.2fs before next call",
+                len(self._request_timestamps),
+                window_seconds,
+                wait_s,
+            )
+            self._sleep(wait_s)
+            now = self._clock()
+            while self._request_timestamps and (now - self._request_timestamps[0]) >= window_seconds:
+                self._request_timestamps.popleft()
+        self._request_timestamps.append(now)
+
+    def _retry_sleep_seconds(self, exc: Exception, attempt: int) -> float:
+        if isinstance(exc, httpx.HTTPStatusError):
+            explicit_delay = _extract_retry_delay_seconds(exc.response)
+            if explicit_delay is not None:
+                return min(75.0, explicit_delay + 1.5)
+            if exc.response.status_code == 429 and not self._has_custom_transport:
+                return min(65.0, 15.0 * (attempt + 1))
+        if self._has_custom_transport:
+            return float(min(1.0, 0.05 * (2.0**attempt)))
+        return float(min(20.0, 1.5 * (2.0**attempt)))
 
     def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
         system_parts = [m["content"] for m in messages if m["role"] == "system"]
@@ -169,14 +286,25 @@ class GeminiProvider:
             payload["systemInstruction"] = {"parts": [{"text": "\n".join(system_parts)}]}
 
         last_exc: Exception | None = None
-        for attempt in range(self.config.max_retries + 1):
+        attempt = 0
+        while True:
             t0 = time.perf_counter()
             try:
+                self._wait_for_rpm_slot()
                 resp = self._client.post(
                     self.endpoint,
                     headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key},
                     json=payload,
                 )
+                if _is_daily_quota_error(resp):
+                    if self._advance_fallback_model("daily quota exhausted"):
+                        attempt = 0
+                        continue
+                    raise _DailyQuotaExhaustedError(
+                        f"Daily quota exhausted for {self.model_name}",
+                        request=resp.request,
+                        response=resp,
+                    )
                 if resp.status_code in {429, 500, 502, 503, 504}:
                     raise httpx.HTTPStatusError(
                         f"Transient HTTP {resp.status_code}",
@@ -188,7 +316,9 @@ class GeminiProvider:
                 latency_ms = (time.perf_counter() - t0) * 1000.0
                 candidates = data.get("candidates") or []
                 parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
-                content = "".join(str(p.get("text") or "") for p in parts).strip()
+                content = "".join(
+                    str(p.get("text") or "") for p in parts if not p.get("thought")
+                ).strip()
                 usage = data.get("usageMetadata") or {}
                 p_tok = int(usage.get("promptTokenCount", 0) or 0)
                 c_tok = int(usage.get("candidatesTokenCount", 0) or 0)
@@ -203,10 +333,33 @@ class GeminiProvider:
                     model_name=self.model_name,
                     provider_name=self.provider_name,
                 )
+            except _DailyQuotaExhaustedError:
+                raise
             except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
                 last_exc = exc
                 if attempt < self.config.max_retries:
-                    time.sleep(min(10.0, 0.75 * (2**attempt)))
+                    sleep_s = self._retry_sleep_seconds(exc, attempt)
+                    logger.warning(
+                        "Gemini call (%s) attempt %d/%d failed (%s); retrying in %.2fs",
+                        self.model_name,
+                        attempt + 1,
+                        self.config.max_retries + 1,
+                        exc,
+                        sleep_s,
+                    )
+                    self._sleep(sleep_s)
+                    attempt += 1
+                    continue
+                if (
+                    isinstance(exc, httpx.HTTPStatusError)
+                    and exc.response.status_code in {429, 503}
+                    and self._advance_fallback_model(
+                        f"HTTP {exc.response.status_code} after retries"
+                    )
+                ):
+                    attempt = 0
+                    continue
+                break
         assert last_exc is not None
         raise last_exc
 
