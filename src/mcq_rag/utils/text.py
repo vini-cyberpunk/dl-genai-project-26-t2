@@ -26,15 +26,19 @@ PROMPT_SUFFIX_PATTERNS: tuple[str, ...] = (
 _STOPWORDS: frozenset[str] = frozenset(
     {
         "a",
+        "about",
         "an",
         "and",
         "are",
         "as",
         "at",
         "be",
+        "been",
+        "being",
         "between",
         "by",
         "can",
+        "could",
         "do",
         "does",
         "following",
@@ -52,12 +56,15 @@ _STOPWORDS: frozenset[str] = frozenset(
         "of",
         "on",
         "or",
+        "such",
         "that",
         "the",
         "their",
         "this",
         "to",
         "used",
+        "was",
+        "were",
         "what",
         "when",
         "where",
@@ -65,6 +72,7 @@ _STOPWORDS: frozenset[str] = frozenset(
         "who",
         "why",
         "with",
+        "would",
     }
 )
 
@@ -134,23 +142,39 @@ def build_search_query(question: MCQQuestion, mode: str = "option_contrast") -> 
         for tok in token_set:
             doc_freq[tok] += 1
 
+    option_contrast_lists: list[list[str]] = []
     prompt_tokens = set(tokenize_lexical(base_query))
-    contrast_terms: list[str] = []
-    seen: set[str] = set()
     for opt in OPTION_LETTERS:
+        opts_tokens: list[str] = []
+        seen_opt: set[str] = set()
         for tok in tokenize_lexical(question.options[opt]):
             if (
                 tok not in _STOPWORDS
                 and len(tok) > 1
                 and tok not in prompt_tokens
                 and doc_freq[tok] <= 2
-                and tok not in seen
+                and tok not in seen_opt
             ):
-                seen.add(tok)
-                contrast_terms.append(tok)
-                if len(contrast_terms) >= 12:
-                    break
-        if len(contrast_terms) >= 12:
+                seen_opt.add(tok)
+                opts_tokens.append(tok)
+        # Prioritize tokens unique to a single option (doc_freq == 1) before shared ones
+        opts_tokens.sort(key=lambda t: doc_freq[t])
+        option_contrast_lists.append(opts_tokens)
+
+    # Interleave across all five options A..E so options D and E are never starved
+    contrast_terms: list[str] = []
+    seen: set[str] = set()
+    max_per_opt = max((len(lst) for lst in option_contrast_lists), default=0)
+    for round_idx in range(max_per_opt):
+        for lst in option_contrast_lists:
+            if round_idx < len(lst):
+                tok = lst[round_idx]
+                if tok not in seen:
+                    seen.add(tok)
+                    contrast_terms.append(tok)
+                    if len(contrast_terms) >= 15:
+                        break
+        if len(contrast_terms) >= 15:
             break
 
     if not contrast_terms:
@@ -160,12 +184,15 @@ def build_search_query(question: MCQQuestion, mode: str = "option_contrast") -> 
 
 _QUESTION_SCAFFOLDING: frozenset[str] = _STOPWORDS | frozenset(
     {
+        "according",
         "accurately",
         "adoption",
+        "appearing",
         "based",
         "behind",
         "cause",
         "concept",
+        "defined",
         "describe",
         "describes",
         "difference",
@@ -181,20 +208,29 @@ _QUESTION_SCAFFOLDING: frozenset[str] = _STOPWORDS | frozenset(
         "nature",
         "observed",
         "popular",
+        "problem",
+        "proposed",
         "purpose",
         "reason",
         "relationship",
         "role",
         "significance",
+        "slightly",
+        "solution",
         "statement",
         "term",
         "true",
         "view",
+        "viewed",
     }
 )
 
 
-def extract_wiki_search_queries(prompt: str, max_terms: int = 6) -> list[str]:
+def extract_wiki_search_queries(
+    prompt: str,
+    max_terms: int = 6,
+    extra_terms: list[str] | None = None,
+) -> list[str]:
     """Generate focused entity/keyword search queries ahead of full-sentence fallback."""
     stripped = strip_prompt_wrappers(prompt, lowercase=False)
     # Extract alphanumeric/hyphenated content tokens, stripping question framing words
@@ -210,6 +246,17 @@ def extract_wiki_search_queries(prompt: str, max_terms: int = 6) -> list[str]:
         queries.append(" ".join(core_tokens[:max_terms]))
     if len(core_tokens) > 3:
         queries.append(" ".join(core_tokens[:3]))
+    if extra_terms and core_tokens:
+        merged: list[str] = []
+        seen_l: set[str] = set()
+        for t in [*core_tokens[:3], *extra_terms[:3]]:
+            tl = t.lower()
+            if tl not in seen_l:
+                seen_l.add(tl)
+                merged.append(t)
+        extra_q = " ".join(merged)
+        if extra_q and extra_q not in queries:
+            queries.append(extra_q)
     # Keep stripped natural question as final fallback if needed
     if stripped and stripped not in queries:
         queries.append(stripped)

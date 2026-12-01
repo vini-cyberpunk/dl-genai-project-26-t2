@@ -80,7 +80,12 @@ class AgenticMCQWorkflow:
         return {"raw_hits": hits}
 
     def _rerank_node(self, state: AgentState) -> dict[str, Any]:
-        reranked = self.reranker.rerank(state["query"], state["raw_hits"])
+        rerank_query = (
+            (state["question"].clean_prompt or state["question"].prompt)
+            if self.config.reranking.rerank_query_mode == "clean_prompt"
+            else state["query"]
+        )
+        reranked = self.reranker.rerank(rerank_query, state["raw_hits"])
         return {"reranked_hits": reranked}
 
     def _assess_evidence_node(self, state: AgentState) -> dict[str, Any]:

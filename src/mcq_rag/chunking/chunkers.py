@@ -206,7 +206,7 @@ class RecursiveTokenChunker(BaseChunker):
             sent_words = len(sent.split())
             if current_sents and (current_words + sent_words > self.chunk_words):
                 _flush(current_sents)
-                # Retain tail sentences fitting within overlap_words
+                # Retain tail sentences fitting within overlap_words; guarantee at least 1 boundary sentence
                 overlap_sents: list[str] = []
                 overlap_count = 0
                 for prev in reversed(current_sents):
@@ -216,6 +216,15 @@ class RecursiveTokenChunker(BaseChunker):
                         overlap_count += pw
                     else:
                         break
+                if not overlap_sents and self.overlap_words > 0 and len(current_sents) > 1:
+                    last_words = current_sents[-1].split()
+                    if len(last_words) <= max(self.overlap_words * 2, self.chunk_words // 2):
+                        overlap_sents = [current_sents[-1]]
+                        overlap_count = len(last_words)
+                    else:
+                        tail = " ".join(last_words[-self.overlap_words :])
+                        overlap_sents = [tail]
+                        overlap_count = len(tail.split())
                 current_sents = overlap_sents
                 current_words = overlap_count
             current_sents.append(sent)
@@ -239,7 +248,7 @@ class ParentChildChunker(BaseChunker):
     ) -> None:
         self.parent_chunker = RecursiveTokenChunker(
             chunk_words=parent_words,
-            overlap_words=min(48, parent_words // 6),
+            overlap_words=min(96, parent_words // 4),
         )
         self.child_chunker = RecursiveTokenChunker(
             chunk_words=child_words,

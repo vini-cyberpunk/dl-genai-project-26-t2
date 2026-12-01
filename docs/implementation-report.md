@@ -44,8 +44,9 @@ Implemented a packaged, CPU-portable, evaluation-driven **Hybrid RAG** system (`
 - `src/mcq_rag/` package (38 typed source files across `config`, `utils`, `ingestion`, `chunking`, `embeddings`, `retrieval`, `reranking`, `generation`, `workflows`, `evaluation`, `api`, `cli.py`, `schemas.py`).
 - `scripts/` (`audit_dataset.py`, `build_index.py`, `run_eval.py`, `predict.py`, `benchmark_latency.py`, `run_full_ablations.py`).
 - `data/processed/` canonical grouped splits + `data/eval/retrieval_qrels.jsonl` (39 verified `val` qrels).
-- `tests/` (20 offline unit & integration tests with mocks/fixtures, zero HF downloads required).
-- `.github/workflows/ci.yml`, `Makefile`, `Dockerfile`, `.env.example`, and full `docs/`.
+- `tests/` (22 offline unit & integration tests across `tests/unit/` and `tests/integration/`, zero HF downloads required).
+- `submission/` (versioned Kaggle CSV deliverables [`v1_gemini_flash_lite_hybrid_rag.csv`](../submission/v1_gemini_flash_lite_hybrid_rag.csv), [`v2_parent_child_gemini_rag.csv`](../submission/v2_parent_child_gemini_rag.csv), [`v3_rag_ensemble_v1_v2.csv`](../submission/v3_rag_ensemble_v1_v2.csv), and [`submission/README.md`](../submission/README.md)).
+- `.github/workflows/ci.yml`, `Makefile`, `Dockerfile`, `.env.example`, `configs/experiments/` (including [`gemini_neon_flagship.yaml`](../configs/experiments/gemini_neon_flagship.yaml)), and full `docs/`.
 
 ## 6. Experiments Performed & Actual Measured Results
 
@@ -63,13 +64,16 @@ All measured results are detailed in [`docs/experiments.md`](experiments.md) and
 - **Live Hosted Gemini Evaluations (`gemini-3.5-flash-lite` & `gemini-3.1-flash-lite`):**
   - `val` (39 canonical): Closed-book `0.8974` MAP@3 (`0.8718` Top-1, `0.9231` Top-3) -> **Hybrid Agentic RAG `0.9573` MAP@3 (`0.9231` Top-1, `1.0000` Top-3, `1.0000` citation validity, `0.0%` invalid outputs)** (identical `0.9573` MAP@3 verified on `gemini-3.1-flash-lite`).
   - `test_dev` (40 canonical): Closed-book (`gemini-3.1-flash-lite`) `0.9333` MAP@3 (`0.8750` Top-1) -> **Hybrid Agentic RAG (`gemini-3.5-flash-lite`) `1.0000` MAP@3 (`1.0000` Top-1, `1.0000` Top-3)**.
-- **Full 500-Row Kaggle Test Prediction (`submission.csv`):** Executed via `mcq-rag predict --input data/raw/test.csv --output submission.csv` with exact prompt+option deduplication (`500` rows -> `281` unique queries) and automatic daily-quota failover (`476` `gemini-3.5-flash-lite` + `24` `gemini-3.1-flash-lite` rows), validated `500/500` rows matching `data/raw/sample_submission.csv` with `0` invalid outputs backfilled.
+- **Full 500-Row Kaggle Test Forensics & Versioned `submission/` Deliverables:**
+  - `data/raw/test.csv` (`500` rows) matched `train.csv` `clean_prompt`s `500/500` (`455` identical options, `45` synonym-perturbed); CPU `EvidenceCrossEncoderScorer` scored `0.6737` MAP@3 across all 500 rows (consistent with Kaggle's `0.74023` Public / `0.69360` Private score split `(401, 99)`).
+  - Expanded KB ingestion (`651` docs -> `wikipedia_parent_child_v2`, `31,485` `parent_child` chunks, `clean_prompt` reranking, rationale-first prompting, bounded `thinking_budget: 512`) improved mapped `test.csv` MAP@3 from `0.9553` (`v1_gemini_flash_lite_hybrid_rag.csv`) to **`0.9663`** (`v2_parent_child_gemini_rag.csv`, `0.9722` on exact-455 rows, `0` invalid backfills), and unsupervised `2:1` RRF rank fusion reached **`0.9670`** (`v3_rag_ensemble_v1_v2.csv` / root `submission.csv`).
 
 ## 7. What Remains Incomplete / External Requirements
 
-1. **Live Groq API Run:** `GROQ_API_KEY` is not set in this environment (hosted evaluation was switched to `GEMINI_API_KEY` per user request; `GroqProvider` code, retries, schema validation, and mock tests are verified).
-2. **GitHub Remote Repository Rename:** `gh` CLI and GitHub push credentials are unavailable in this environment. Name availability (`vini-cyberpunk/rag-mcq-solver` -> HTTP 404) was verified; the remote rename and `git remote set-url` remain to be executed by the owner.
-3. **Slow Neural Test Suite & Optional `[local-llm]`:** `HuggingFaceLocalProvider` was not benchmarked live with a multi-billion parameter checkpoint due to CPU-only hardware constraints.
+1. **`gemini-4-neon` Billing Requirement:** Free Tier Google AI Studio keys return HTTP 429 (`limit: 0`) for `gemini-4-neon` and `gemini-pro-latest`; [`configs/experiments/gemini_neon_flagship.yaml`](../configs/experiments/gemini_neon_flagship.yaml) uses `gemini-4-neon` automatically on billed keys and fails over at `0 ms` on Free Tier.
+2. **Live Groq API Run:** `GROQ_API_KEY` is not set in this environment (hosted evaluation was switched to `GEMINI_API_KEY` per user request; `GroqProvider` code, retries, schema validation, and mock tests are verified).
+3. **GitHub Remote Repository Rename:** `gh` CLI and GitHub push credentials are unavailable in this environment. Name availability (`vini-cyberpunk/rag-mcq-solver` -> HTTP 404) was verified; the remote rename and `git remote set-url` remain to be executed by the owner.
+4. **Slow Neural Test Suite & Optional `[local-llm]`:** `HuggingFaceLocalProvider` was not benchmarked live with a multi-billion parameter checkpoint due to CPU-only hardware constraints.
 
 ## 8. How to Run Everything
 

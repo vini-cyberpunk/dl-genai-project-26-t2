@@ -295,3 +295,43 @@ def test_gemini_daily_quota_fails_over_without_retry_sleep() -> None:
     assert resp.model_name == "gemini-3.1-flash-lite"
     assert sleeps == []
     assert len(calls) == 2
+
+
+def test_parser_extracts_final_json_after_cot_braces() -> None:
+    raw = (
+        'Thinking: compare {"example": 1} first.\n'
+        'Then finalize:\n{"rationale": "Matches C1", "evidence_sufficient": true, '
+        '"cited_chunk_ids": ["C1"], "ranked_options": ["D", "B", "A"]}'
+    )
+    parsed = parse_mcq_output(raw)
+    assert parsed.is_valid
+    assert parsed.parse_method == "json"
+    assert parsed.ranked_options == ["D", "B", "A"]
+
+
+def test_gemini_payload_thinking_config_per_model_family() -> None:
+    env = EnvSettings(GEMINI_API_KEY="test-gemini-key")
+    flash = GeminiProvider(
+        config=GenerationConfig(provider="gemini", model_name="gemini-3.8-flash", thinking_budget=512),
+        env=env,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
+    )
+    assert flash._build_payload([{"role": "user", "content": "hi"}], True)["generationConfig"]["thinkingConfig"] == {
+        "thinkingBudget": 512
+    }
+
+    gemma = GeminiProvider(
+        config=GenerationConfig(provider="gemini", model_name="gemma-4-26b-a4b-it", thinking_budget=512),
+        env=env,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
+    )
+    assert gemma._build_payload([{"role": "user", "content": "hi"}], True)["generationConfig"]["thinkingConfig"] == {
+        "thinkingLevel": "MINIMAL"
+    }
+
+    lite = GeminiProvider(
+        config=GenerationConfig(provider="gemini", model_name="gemini-3.5-flash-lite", thinking_budget=512),
+        env=env,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
+    )
+    assert "thinkingConfig" not in lite._build_payload([{"role": "user", "content": "hi"}], True)["generationConfig"]

@@ -160,7 +160,7 @@ def _is_daily_quota_error(response: httpx.Response) -> bool:
     if response.status_code != 429:
         return False
     text_lower = response.text.lower()
-    if "per day" in text_lower or "perday" in text_lower:
+    if "per day" in text_lower or "perday" in text_lower or "limit: 0" in text_lower:
         return True
     try:
         payload = response.json()
@@ -261,7 +261,7 @@ class GeminiProvider:
             return float(min(1.0, 0.05 * (2.0**attempt)))
         return float(min(20.0, 1.5 * (2.0**attempt)))
 
-    def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
+    def _build_payload(self, messages: list[dict[str, str]], json_mode: bool) -> dict[str, Any]:
         system_parts = [m["content"] for m in messages if m["role"] == "system"]
         contents = [
             {
@@ -278,19 +278,30 @@ class GeminiProvider:
         if json_mode:
             gen_cfg["responseMimeType"] = "application/json"
 
+        budget = self.config.thinking_budget
+        if budget is not None:
+            model_lower = self.model_name.lower()
+            if "gemma" in model_lower:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL" if budget <= 512 else "LOW"}
+            elif "flash-lite" not in model_lower:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": budget}
+
         payload: dict[str, Any] = {
             "contents": contents,
             "generationConfig": gen_cfg,
         }
         if system_parts:
             payload["systemInstruction"] = {"parts": [{"text": "\n".join(system_parts)}]}
+        return payload
 
+    def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
         last_exc: Exception | None = None
         attempt = 0
         while True:
             t0 = time.perf_counter()
             try:
                 self._wait_for_rpm_slot()
+                payload = self._build_payload(messages, json_mode=json_mode)
                 resp = self._client.post(
                     self.endpoint,
                     headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key},

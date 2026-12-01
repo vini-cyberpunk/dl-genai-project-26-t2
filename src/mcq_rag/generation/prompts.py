@@ -35,12 +35,16 @@ def build_grounded_mcq_prompt(
         f"Question:\n{prompt_text}\n\n"
         f"Options:\n{_format_options_block(question)}\n\n"
         "Instructions:\n"
-        "- Base your reasoning strictly on the retrieved evidence chunks ([C1], [C2], ...).\n"
+        "- Carefully compare EVERY option (A-E) against the retrieved evidence chunks ([C1], [C2], ...), "
+        "checking exact physical/biological mechanisms, numbers/units, causal direction, and polarity "
+        "words (e.g., always/usually, higher/lower, varies/constant, both/only, not).\n"
         "- Cite only chunk tags actually present above (e.g. \"C1\", \"C2\").\n"
         f"{abstention_rule}"
-        "- Return ONLY a single JSON object with keys:\n"
-        '  {"ranked_options": ["X", "Y", "Z"], "evidence_sufficient": true, '
-        '"cited_chunk_ids": ["C1"], "rationale": "short grounded justification"}'
+        "- Write `rationale` FIRST inside the JSON to verify which specific option matches the evidence "
+        "and why the closest distractors fail, then rank your top-3 letters in `ranked_options`.\n"
+        "- Return ONLY a single JSON object with keys in this order:\n"
+        '  {"rationale": "step-by-step verification against [C1..Ck] and distractor elimination", '
+        '"evidence_sufficient": true, "cited_chunk_ids": ["C1"], "ranked_options": ["X", "Y", "Z"]}'
     )
     return [
         {"role": "system", "content": SYSTEM_PROMPT},

@@ -17,21 +17,19 @@ from mcq_rag.utils.text import build_search_query, tokenize_lexical
 
 
 def build_rewritten_query(question: MCQQuestion) -> str:
-    """Reformulate query using key noun/entity tokens from prompt plus option keywords."""
+    """Reformulate query using salient stem terms (>=2 chars) plus rarest option contrasts."""
     contrast = build_search_query(question, mode="option_contrast")
-    # Emphasize rare/long informative words and quoted/capitalized entities
     tokens = tokenize_lexical(contrast)
-    salient = [t for t in tokens if len(t) >= 4]
+    salient = [t for t in tokens if len(t) >= 2]
     if not salient:
         return contrast
-    # Deduplicate preserving order
     seen: set[str] = set()
-    ordered = []
+    ordered: list[str] = []
     for tok in salient:
         if tok not in seen:
             seen.add(tok)
             ordered.append(tok)
-    return " ".join(ordered[:16])
+    return " ".join(ordered[:18])
 
 
 def compute_lexical_overlap(query: str, chunks: list[RetrievedChunk]) -> float:
@@ -136,7 +134,12 @@ class SinglePassRAGPipeline:
             if self.retriever is None:
                 raise ValueError("Retriever is required unless closed_book=True.")
             query_used, candidates = self.retriever.retrieve_for_question(question)
-            reranked = self.reranker.rerank(query_used, candidates) if self.reranker else candidates
+            rerank_query = (
+                (question.clean_prompt or question.prompt)
+                if self.config.reranking.rerank_query_mode == "clean_prompt"
+                else query_used
+            )
+            reranked = self.reranker.rerank(rerank_query, candidates) if self.reranker else candidates
             context_text, selected_chunks, citation_map = self.context_assembler.assemble(reranked)
 
         if self.option_scorer is not None:

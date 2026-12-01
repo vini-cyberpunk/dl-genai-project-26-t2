@@ -1,6 +1,6 @@
 # Experiment Comparison Report
 
-Generated: 2026-12-01T18:55:28.982403+00:00
+Generated: 2026-12-01T22:55:34.299215+00:00
 
 | Experiment ID | Split | Retrieval | Reranker | Generator | MAP@3 | Top-1 | Top-3 | Invalid % | Mean ms | Time (s) |
 |---|---|---|---|---|---:|---:|---:|---:|---:|---:|
@@ -23,3 +23,6 @@ Generated: 2026-12-01T18:55:28.982403+00:00
 | `gemini_35_lite_hybrid_agentic_test_dev` | `test_dev` | `hybrid+option_contrast` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `gemini-3.5-flash-lite` | 1.0000 | 1.0000 | 1.0000 | 0.0% | 3963.3 | 187.51 |
 | `gemini_31_lite_closed_book_test_dev` | `test_dev` | `closed_book` | `none` | `gemini-3.1-flash-lite` | 0.9333 | 0.8750 | 1.0000 | 0.0% | 11012.0 | 440.52 |
 | `gemini_31_lite_hybrid_agentic_val` | `val` | `hybrid+option_contrast` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `gemini-3.1-flash-lite` | 0.9573 | 0.9231 | 1.0000 | 0.0% | 22060.6 | 881.71 |
+| `v2_parent_child_gemini35_lite_val` | `val` | `hybrid+option_contrast` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `gemini-3.5-flash-lite` | 0.9573 | 0.9231 | 1.0000 | 0.0% | 5309.1 | 230.40 |
+| `v3_parent_child_gemini3_flash_val` | `val` | `hybrid+option_contrast` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `gemini-3-flash-preview` | 0.9573 | 0.9231 | 1.0000 | 0.0% | 10531.1 | 435.60 |
+| `v3_parent_child_gemini3_flash_test_dev` | `test_dev` | `hybrid+option_contrast` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | `gemini-3-flash-preview` | 0.9625 | 0.9250 | 1.0000 | 0.0% | 15499.5 | 643.21 |

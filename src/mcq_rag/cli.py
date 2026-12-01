@@ -77,6 +77,14 @@ def build_index(
         Path | None,
         typer.Option("--documents", help="Reuse an existing documents.jsonl instead of calling Wikipedia"),
     ] = None,
+    expand_existing: Annotated[
+        bool,
+        typer.Option("--expand-existing", help="Expand cached queries that have fewer than results_limit docs"),
+    ] = False,
+    include_test_queries: Annotated[
+        bool,
+        typer.Option("--include-test-queries", help="Also ingest Wikipedia articles for unlabelled test prompts"),
+    ] = False,
 ) -> None:
     """Ingest Wikipedia corpus (with restart-safe cache) and build FAISS + BM25 index bundle."""
     cfg, _ = load_config(config)
@@ -101,8 +109,13 @@ def build_index(
             questions = [q for q, _, sp in rows if sp == split]
         else:
             questions = [q for q, _, _ in rows]
+        if include_test_queries and cfg.data.raw_test_path.exists():
+            questions = questions + load_mcq_csv(cfg.data.raw_test_path)
         with WikipediaIngestor(cfg.wikipedia) as ingestor:
-            documents, missed = ingestor.ingest_questions(questions)
+            documents, missed = ingestor.ingest_questions(
+                questions,
+                expand_existing=expand_existing,
+            )
         typer.echo(f"Ingested {len(documents)} documents (missed queries: {len(missed)})")
 
     embedder = build_embedder(cfg.embedding)

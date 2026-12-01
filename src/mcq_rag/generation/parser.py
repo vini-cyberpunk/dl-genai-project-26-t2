@@ -36,14 +36,32 @@ def _dedupe_options(items: list[object]) -> list[OptionLetter]:
 
 def _extract_json_block(text: str) -> str | None:
     stripped = text.strip()
-    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", stripped, flags=re.DOTALL | re.IGNORECASE)
-    if fence_match:
-        return fence_match.group(1)
-    start = stripped.find("{")
-    end = stripped.rfind("}")
-    if start != -1 and end > start:
-        return stripped[start : end + 1]
-    return None
+    fence_matches = re.findall(
+        r"```(?:json)?\s*(\{.*?\})\s*```",
+        stripped,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    if fence_matches:
+        return str(fence_matches[-1])
+
+    decoder = json.JSONDecoder()
+    best_candidate: str | None = None
+    idx = 0
+    while idx < len(stripped):
+        brace_pos = stripped.find("{", idx)
+        if brace_pos == -1:
+            break
+        try:
+            obj, end_idx = decoder.raw_decode(stripped, brace_pos)
+            if isinstance(obj, dict):
+                snippet = stripped[brace_pos:end_idx]
+                best_candidate = snippet
+                if "ranked_options" in obj:
+                    return snippet
+            idx = end_idx
+        except json.JSONDecodeError:
+            idx = brace_pos + 1
+    return best_candidate
 
 
 def parse_mcq_output(raw_text: str) -> ParsedMCQOutput:

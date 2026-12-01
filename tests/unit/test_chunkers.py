@@ -46,3 +46,18 @@ def test_chunkers_preserve_metadata_and_parent_links() -> None:
     pc = ParentChildChunker(parent_words=90, child_words=30, child_overlap_words=8).chunk_document(doc)
     assert len(pc) > 0
     assert all(c.parent_id is not None and c.parent_text is not None for c in pc)
+
+    # Boundary sentence exceeding overlap_words still carries forward to prevent broken definitions
+    boundary_doc = Document(
+        doc_id="wiki_99",
+        title="Coherence",
+        url="https://en.wikipedia.org/wiki/Coherence",
+        text=(
+            "First introductory sentence. "
+            "Second long defining sentence contains twenty distinct tokens explaining the diameter of the coherence area Ac cleanly here. "
+            "Ac is the relevant type of coherence for interferometry."
+        ),
+    )
+    b_chunks = RecursiveTokenChunker(chunk_words=24, overlap_words=8).chunk_document(boundary_doc)
+    assert len(b_chunks) >= 2
+    assert any("Ac" in c.text and "interference" not in c.text and "diameter" in c.text for c in b_chunks)

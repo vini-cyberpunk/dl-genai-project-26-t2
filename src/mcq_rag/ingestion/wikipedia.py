@@ -14,7 +14,13 @@ import httpx
 from mcq_rag.config.settings import WikipediaConfig
 from mcq_rag.schemas import Document, MCQQuestion
 from mcq_rag.utils.logging import get_logger
-from mcq_rag.utils.text import clean_wiki_text, extract_wiki_search_queries
+from mcq_rag.utils.text import (
+    build_search_query,
+    clean_wiki_text,
+    extract_wiki_search_queries,
+    strip_prompt_wrappers,
+    tokenize_lexical,
+)
 
 logger = get_logger(__name__)
 
@@ -31,6 +37,7 @@ class WikipediaIngestor:
     ) -> None:
         self.config = config
         self.api_url = WIKIPEDIA_API_TEMPLATE.format(lang=config.language)
+        self._has_custom_transport = transport is not None
         self._client = httpx.Client(
             headers={"User-Agent": config.user_agent},
             timeout=config.timeout_seconds,
@@ -63,7 +70,23 @@ class WikipediaIngestor:
             except (httpx.HTTPError, ValueError) as exc:
                 last_exc = exc
                 if attempt < self.config.max_retries:
-                    sleep_s = min(8.0, 0.5 * (2**attempt))
+                    retry_after = (
+                        exc.response.headers.get("Retry-After")
+                        if isinstance(exc, httpx.HTTPStatusError)
+                        else None
+                    )
+                    if retry_after and retry_after.strip().isdigit():
+                        sleep_s = min(30.0, float(retry_after.strip()) + 0.5)
+                    elif (
+                        isinstance(exc, httpx.HTTPStatusError)
+                        and exc.response.status_code == 429
+                        and not self._has_custom_transport
+                    ):
+                        sleep_s = min(30.0, 2.5 * (2**attempt))
+                    elif self._has_custom_transport:
+                        sleep_s = min(1.0, 0.05 * (2**attempt))
+                    else:
+                        sleep_s = min(8.0, 0.5 * (2**attempt))
                     logger.warning(
                         "Wikipedia API attempt %d/%d failed (%s); retrying in %.1fs",
                         attempt + 1,
@@ -141,6 +164,8 @@ class WikipediaIngestor:
         self,
         questions: Iterable[MCQQuestion],
         cache_path: Path | None = None,
+        *,
+        expand_existing: bool = False,
     ) -> tuple[list[Document], list[str]]:
         """Ingest Wikipedia articles for questions with restart-safe JSONL caching.
 
@@ -171,31 +196,50 @@ class WikipediaIngestor:
 
         with resolved_cache.open("a", encoding="utf-8") as cache_fh:
             for q in questions:
-                search_candidates = extract_wiki_search_queries(q.clean_prompt or q.prompt)
-                primary_q = (q.clean_prompt or q.prompt).strip()
+                prompt_text = q.clean_prompt or strip_prompt_wrappers(q.prompt)
+                contrast_str = build_search_query(q, mode="option_contrast")
+                base_set = set(tokenize_lexical(prompt_text))
+                extra_terms = [t for t in tokenize_lexical(contrast_str) if t not in base_set]
+                search_candidates = extract_wiki_search_queries(
+                    prompt_text,
+                    extra_terms=extra_terms[:4],
+                )
+                primary_q = prompt_text.strip()
                 if primary_q in seen_questions:
                     continue
                 seen_questions.add(primary_q)
 
-                if primary_q in query_cache:
-                    for did in query_cache[primary_q]:
+                existing_ids = list(query_cache.get(primary_q, []))
+                if primary_q in query_cache and (
+                    not expand_existing or len(existing_ids) >= self.config.results_limit
+                ):
+                    for did in existing_ids:
                         if did in docs_by_id and primary_q not in docs_by_id[did].origin_queries:
                             docs_by_id[did].origin_queries.append(primary_q)
-                    if not query_cache[primary_q]:
+                    if not existing_ids:
                         missed_queries.append(primary_q)
                     continue
 
-                collected_titles: list[str] = []
+                collected_titles: list[str] = [
+                    docs_by_id[did].title for did in existing_ids if did in docs_by_id
+                ]
                 try:
-                    for candidate_q in search_candidates:
-                        hits = self.search_titles(candidate_q, limit=self.config.results_limit)
+                    # Pool top-2 hits across entity keywords, full sentence fallback, and option context
+                    ordered_cands = (
+                        [search_candidates[0], search_candidates[-1], *search_candidates[1:-1]]
+                        if len(search_candidates) >= 2
+                        else search_candidates
+                    )
+                    per_q_limit = 2 if len(ordered_cands) >= 2 else self.config.results_limit
+                    for candidate_q in ordered_cands:
+                        hits = self.search_titles(candidate_q, limit=per_q_limit)
                         for t in hits:
                             if t not in collected_titles:
                                 collected_titles.append(t)
-                        if len(collected_titles) >= self.config.results_limit:
-                            break
                         if self.config.request_delay_seconds > 0:
                             time.sleep(self.config.request_delay_seconds)
+                        if len(collected_titles) >= self.config.results_limit + 2:
+                            break
 
                     selected_titles = collected_titles[: self.config.results_limit]
                     missing_titles = [t for t in selected_titles if t not in title_to_doc_id]

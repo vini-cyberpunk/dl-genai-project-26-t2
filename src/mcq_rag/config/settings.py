@@ -73,6 +73,7 @@ class RetrievalConfig(BaseModel):
 class RerankingConfig(BaseModel):
     enabled: bool = True
     model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    rerank_query_mode: Literal["inherit", "clean_prompt"] = "inherit"
     top_n_context: int = Field(default=4, ge=1, le=20)
     max_chunks_per_doc: int = Field(default=2, ge=1, le=10)
     max_context_words: int = Field(default=700, ge=50, le=8000)
@@ -95,6 +96,7 @@ class GenerationConfig(BaseModel):
     timeout_seconds: float = Field(default=30.0, gt=0.0)
     max_retries: int = Field(default=6, ge=0, le=12)
     requests_per_minute: float | None = Field(default=None, gt=0.0)
+    thinking_budget: int | None = Field(default=None, ge=0, le=24576)
     fallback_models: list[str] = Field(default_factory=list)
     base_url: str | None = None
 

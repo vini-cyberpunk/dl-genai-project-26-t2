@@ -40,6 +40,23 @@ def test_build_search_query_extracts_contrast_terms() -> None:
     assert "reddening" in query.lower()
     assert "dust" in query.lower()
 
+    # Round-robin fairness: long options A/B must not starve distinctive terms from D/E
+    q_long = MCQQuestion(
+        question_id="2",
+        prompt="What is coherence?",
+        options={
+            "A": "alphaone alphatwo alphathree alphafour alphafive alphasix alphaseven alphaeight",
+            "B": "betaone betatwo betathree betafour betafive betasix betaseven betaeight",
+            "C": "Spatial wave",
+            "D": "Temporal wave",
+            "E": "Diameter coherence-area Ac",
+        },
+    )
+    balanced = build_search_query(q_long, mode="option_contrast").lower()
+    assert "coherence-area" in balanced
+    assert "diameter" in balanced
+    assert "ac" in balanced
+
 
 def test_extract_wiki_search_queries_adds_keyword_fallback() -> None:
     queries = extract_wiki_search_queries(

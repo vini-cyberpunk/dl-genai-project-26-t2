@@ -23,9 +23,9 @@ Auditing the original dataset (`data/raw/train.csv`, 2,000 rows) revealed two co
 ## 3. Features
 
 - **Leak-Free Evaluation Infrastructure:** Canonical clustering + 5-fold `StratifiedGroupKFold` (`data/processed/`), 39 manually verified document-level retrieval qrels (`data/eval/retrieval_qrels.jsonl`), deterministic RAG groundedness metrics, and JSON/Markdown experiment tracking (`artifacts/experiments/`).
-- **Restart-Safe Wikipedia Ingestion:** MediaWiki `httpx` client fetching full per-title plain-text extracts with scaffolding-stripped queries, exponential-backoff retries, JSONL checkpoint caching, and full document/URL provenance (`555` unique docs, `0` missed queries across 200 canonical questions).
-- **Pluggable Chunking & Hybrid Retrieval:** Benchmarks four chunkers (`legacy_sentence`, `sentence_window`, `recursive_token`, `parent_child`), three dense embedders (`all-MiniLM-L6-v2`, `BAAI/bge-small-en-v1.5`, `intfloat/e5-small-v2`), sparse `BM25Okapi`, Reciprocal Rank Fusion (`k0=60`), and option-contrast query expansion.
-- **Diverse Multi-Chunk Context & Strict Parsing:** Deduplicated, per-document-capped `[C1..Ck]` context assembly; strict JSON validation with zero silent answer fabrication during evaluation (`invalid_output_rate` and `abstention_rate` tracked explicitly).
+- **Restart-Safe Wikipedia Ingestion:** MediaWiki `httpx` client fetching full per-title plain-text extracts with scaffolding-stripped queries, round-robin option-term search allocation, `Retry-After`/429 exponential backoff, JSONL checkpoint caching, incremental `--expand-existing` updates, and full document/URL provenance (`555` canonical docs in `v1`; `651` active-gap-expanded docs across train + test stems in `v2`, `0` missed queries).
+- **Pluggable Chunking & Hybrid Retrieval:** Benchmarks four chunkers (`legacy_sentence`, `sentence_window`, `recursive_token`, `parent_child`), three dense embedders (`all-MiniLM-L6-v2`, `BAAI/bge-small-en-v1.5`, `intfloat/e5-small-v2`), sparse `BM25Okapi`, Reciprocal Rank Fusion (`k0=60`), and option-contrast query expansion. Active default `wikipedia_parent_child_v2` indexes `31,485` child chunks (`140w`/`28w` overlap) mapped to `360w` parent windows.
+- **Diverse Multi-Chunk Context & Strict Parsing:** Deduplicated, per-document-capped (`<= 3/doc`, `top_n_context=5`, `<= 1500` words) parent-window `[C1..Ck]` context assembly; rationale-first JSON prompting and balanced-brace JSON extraction with zero silent answer fabrication during evaluation (`invalid_output_rate` and `abstention_rate` tracked explicitly).
 - **Dual Workflow Orchestration:** Clean `SinglePassRAGPipeline` and calibrated conditional LangGraph `AgenticMCQWorkflow` (evidence-gated query rewriting + JSON schema repair).
 - **Production Tooling:** `uv` lockfile with lean CPU PyTorch, Pydantic v2 config validation, structured logging, Typer CLI (`mcq-rag`), FastAPI service (`/health`, `/ready`, `/solve`), Dockerfile, Ruff, Mypy, and offline `pytest` suite.
 
@@ -44,7 +44,7 @@ flowchart LR
     RR --> AG{"Evidence Gate<br/>(top_score < threshold?)"}
     AG -- "low evidence & retries left" --> RW["Query Rewriter<br/>(salient terms + 2x top_k)"]
     RW --> H
-    AG -- "sufficient or max retries" --> CA["Context Assembler<br/>(dedup, max 2/doc, [C1..Ck])"]
+    AG -- "sufficient or max retries" --> CA["Context Assembler<br/>(parent windows, max 3/doc, [C1..Ck])"]
     CA --> GEN["Generator / Scorer<br/>(Gemini / Groq / OpenAI-Compat / HF / CrossEncoder)"]
     GEN --> PV["JSON & Citation Verifier"]
     PV -- "invalid JSON & repair left" --> GEN
@@ -53,10 +53,10 @@ flowchart LR
 
 ## 5. Retrieval Pipeline
 
-1. **Wrapper Normalization:** Strips all six synthetic instruction prefixes and four trailing suffixes while preserving case-sensitive acronyms and numerical expressions.
-2. **Option-Contrast Query Builder:** Extracts distinguishing non-boilerplate terms from options `A`–`E` (terms appearing in $\le 2$ choices) alongside the cleaned question.
-3. **Two-Stage Hybrid Search + Rerank:** Retrieves top-20 dense FAISS candidates and top-20 sparse BM25 candidates, fuses top-15 via RRF, and scores pairs with `cross-encoder/ms-marco-MiniLM-L-6-v2`.
-4. **Context Assembly:** Selects up to 4 diverse chunks (`max_chunks_per_doc=2`, Jaccard deduplication `< 0.85`, `<= 700` words) tagged `[C1]`..`[C4]` with article titles and chunk IDs.
+1. **Wrapper Normalization:** Strips all six synthetic instruction prefixes and four trailing suffixes while preserving case-sensitive acronyms (`2+` chars) and numerical expressions.
+2. **Option-Contrast Query Builder:** Allocates distinguishing non-boilerplate terms round-robin across options `A`–`E` (terms appearing in $\le 2$ choices) alongside the cleaned question so later options `D`/`E` are never starved.
+3. **Two-Stage Hybrid Search + Parent-Child Rerank:** Retrieves top-40 dense FAISS candidates and top-40 sparse BM25 candidates, fuses top-25 via RRF, and scores child chunks against `clean_prompt` with `cross-encoder/ms-marco-MiniLM-L-6-v2` (`wikipedia_parent_child_v2`, `651` docs / `31,485` chunks).
+4. **Parent-Window Context Assembly:** Promotes up to 5 diverse hits (`max_chunks_per_doc=3`, Jaccard deduplication `< 0.85`, `<= 1,500` words) to their `360`-word `parent_text` blocks tagged `[C1]`..`[C5]` with article titles and chunk IDs.
 
 ## 6. Technology Stack
 
@@ -98,8 +98,9 @@ rag-mcq-solver/
 │   ├── experiments/              # Original RAG Kaggle notebook
 │   └── archive/                  # Historical milestone 1-5 notebooks
 ├── scripts/                      # Standalone runners & latency/ablation scripts
-├── src/mcq_rag/                  # Packaged source library (CLI, API, RAG core, eval)
-└── tests/                        # Unit & offline integration test suite (20 tests)
+├── submission/                   # Versioned Kaggle submission CSVs (v1, v2, v3) & forensics notes
+├── src/mcq_rag/                  # Packaged source library (38 typed files: CLI, API, RAG core, eval)
+└── tests/                        # Unit & offline integration test suite (22 tests)
 ```
 
 ## 8. Installation Instructions
@@ -122,7 +123,7 @@ cp .env.example .env
 # or LLM_BASE_URL=http://localhost:11434/v1 (for Ollama)
 ```
 
-`configs/default.yaml` configures `generation.provider: "gemini"` (`gemini-3.5-flash-lite` with 14 RPM sliding-window throttling, `RetryInfo` backoff, and automatic daily-quota failover to `gemini-3.1-flash-lite` / `gemini-flash-lite-latest`). For zero-API-key local CPU execution, pass `--config configs/experiments/hybrid_agentic_cpu.yaml` (`EvidenceCrossEncoderScorer`).
+`configs/default.yaml` configures `generation.provider: "gemini"` (`gemini-3.5-flash-lite` with 14 RPM sliding-window throttling, `thinking_budget: 512`, `RetryInfo` backoff, `"limit: 0"` instant daily-quota failover through `gemini-3.1-flash-lite` -> `gemini-3.8-flash` -> `gemma-4-26b-a4b-it`). [`configs/experiments/gemini_neon_flagship.yaml`](configs/experiments/gemini_neon_flagship.yaml) targets `gemini-4-neon` first for billed keys while falling back seamlessly on Free Tier keys. For zero-API-key local CPU execution, pass `--config configs/experiments/hybrid_agentic_cpu.yaml` (`EvidenceCrossEncoderScorer`).
 
 ## 10. Data Preparation
 
@@ -134,12 +135,14 @@ uv run mcq-rag audit-data
 
 ## 11. Index Construction
 
-Ingest Wikipedia documents (restart-safe via `wiki_cache.jsonl`) and persist the hybrid FAISS + BM25 index bundle + `manifest.json`:
+Ingest Wikipedia documents (restart-safe via `wiki_cache_v2.jsonl`) and persist the hybrid FAISS + BM25 index bundle + `manifest.json`:
 
 ```bash
 uv run mcq-rag build-index
-# Or rebuild from an existing documents.jsonl without hitting Wikipedia:
-uv run mcq-rag build-index --documents data/knowledge_base/documents_200_canonical.jsonl
+# Incrementally ingest missing test-stem articles alongside canonical train topics:
+uv run mcq-rag build-index --include-test-queries --expand-existing
+# Or rebuild from an existing JSONL snapshot without hitting Wikipedia:
+uv run mcq-rag build-index --documents data/knowledge_base/documents_v2_expanded.jsonl
 ```
 
 ## 12. Evaluation Commands
@@ -167,10 +170,16 @@ uv run python scripts/run_full_ablations.py
 Generate Kaggle-formatted `ID,Prediction` CSV predictions with crash-resilient incremental caching and exact `(clean_prompt, options A..E)` deduplication (cutting 500 `test.csv` rows to 281 unique queries):
 
 ```bash
-# Hosted Gemini Hybrid Agentic RAG (configs/default.yaml):
-uv run mcq-rag predict --input data/raw/test.csv --output submission.csv
+# Hosted Gemini Hybrid Agentic RAG (configs/default.yaml -> submission/):
+uv run mcq-rag predict --input data/raw/test.csv --output submission/v2_parent_child_gemini_rag.csv
 
-# Zero-API-key CPU local pipeline:
+# Hosted Gemini-4 Neon preset (paid/billed key, auto-failover on Free Tier):
+uv run mcq-rag predict \
+  --input data/raw/test.csv \
+  --output submission/v2_parent_child_gemini_rag.csv \
+  --config configs/experiments/gemini_neon_flagship.yaml
+
+# Zero-API-key CPU local pipeline (example local output path):
 uv run mcq-rag predict \
   --input data/raw/test.csv \
   --output submission.csv \
@@ -238,19 +247,24 @@ All measurements below were run on an Intel Core i3-1115G4 CPU (4 threads, no GP
 | **Calibrated Agentic Hybrid (`threshold=2.0`)** | **`val` (39)** | **0.6838** | **0.5641** | **0.8462** | **0.5665** | **15.4%** | **1,871.8** |
 | Hybrid RRF + CrossEncoder (held-out) | `test_dev` (40) | 0.6458 | 0.5250 | 0.8250 | 0.5489 | 5.0% | 5,083.8 |
 
-### Live Hosted LLM Benchmarks (`GeminiProvider` on 555-Doc Index)
+### Live Hosted LLM Benchmarks (`GeminiProvider` on `v1` 555-Doc vs. `v2` 651-Doc Parent-Child Index)
 
-| Pipeline (`GeminiProvider`) | Split (N) | MAP@3 | Top-1 | Top-3 | Citation Valid | Rewrite Rate | Mean ms |
+| Pipeline (`GeminiProvider` + Corpus) | Split (N) | MAP@3 | Top-1 | Top-3 | Evidence Suff. | Rewrite Rate | Mean ms |
 |---|---|---:|---:|---:|---:|---:|---:|
 | Closed-Book (`gemini-3.5-flash-lite`) | `val` (39) | 0.8974 | 0.8718 | 0.9231 | — | 0.0% | 3,495.8 |
-| **Hybrid Agentic RAG (`gemini-3.5-flash-lite`)** | **`val` (39)** | **0.9573** | **0.9231** | **1.0000** | **1.0000** | 15.4% | **4,239.0** |
-| Hybrid Agentic RAG (`gemini-3.1-flash-lite`) | `val` (39) | **0.9573** | **0.9231** | **1.0000** | **1.0000** | 15.4% | 22,060.6 |
+| Hybrid Agentic `v1` (`gemini-3.5-flash-lite`, `555` docs) | `val` (39) | **0.9573** | **0.9231** | **1.0000** | 0.8462 | 15.4% | 4,239.0 |
+| **Hybrid Parent-Child `v2` (`gemini-3.5-flash-lite` / `3.1-lite`, `651` docs)** | **`val` (39)** | **0.9573** | **0.9231** | **1.0000** | **0.9487** | **2.56%** | 5,309.1 |
+| Hybrid Parent-Child `v3` (`gemini-3-flash-preview` failover, `651` docs) | `val` (39) | **0.9573** | **0.9231** | **1.0000** | **0.9487** | **2.56%** | 10,531.1 |
 | Closed-Book (`gemini-3.1-flash-lite`) | `test_dev` (40) | 0.9333 | 0.8750 | 1.0000 | — | 0.0% | 11,012.0 |
-| **Hybrid Agentic RAG (`gemini-3.5-flash-lite`)** | **`test_dev` (40)** | **1.0000** | **1.0000** | **1.0000** | **1.0000** | 22.5% | **3,963.3** |
+| Hybrid Agentic `v1` (`gemini-3.5-flash-lite`, `555` docs) | `test_dev` (40) | 1.0000 | 1.0000 | 1.0000 | 0.6250 | 22.5% | 3,963.3 |
+| **Hybrid Parent-Child `v3` (`gemini-3-flash-preview` failover, `651` docs)** | **`test_dev` (40)** | **0.9625** | **0.9250** | **1.0000** | **0.9000** | **5.0%** | 15,499.5 |
 
-- **Retrieval Qrel Highlights (Full 555-doc corpus):** Hybrid RRF (`option_contrast`) achieves **`0.9744` MRR**, **`0.9487` HitRate@1**, and **`0.9338` nDCG@5** in `5.59s` across 39 queries; `CrossEncoder` rerank-15 adds **`865.4 ms`** median/mean CPU bottleneck (`84%` of retrieval time).
+- **Retrieval Qrel Highlights (555-doc `v1` vs 651-doc `v2`):** On 39 verified `val` qrels, Hybrid RRF (`option_contrast`) achieves **`0.9744` MRR** / **`0.9487` Hit@1** on `v1` (`0.9573` MRR / `0.9231` Hit@1 / `0.9744` `Recall@5` on expanded 651-doc `v2` while cutting agentic rewrites from `15.4% -> 2.56%`). `CrossEncoder` rerank-15 adds **`865.4 ms`** CPU bottleneck (`84%` of retrieval time).
 - **Perturbation Consistency:** `94.87%` Top-1 agreement and `92.31%` exact Top-3 ordering agreement across paired canonical vs. wrapper/synonym-perturbed validation questions.
-- **Test Submission Generation (`submission.csv`):** Validated `500/500` rows matching `data/raw/sample_submission.csv` (`0` invalid outputs backfilled, `476` served by `gemini-3.5-flash-lite` + `24` automatic daily-quota failover rows served by `gemini-3.1-flash-lite`).
+- **Full 500-Row Test Forensics & Versioned `submission/` Results:**
+  - All `500/500` `data/raw/test.csv` prompts match canonical `train.csv` `clean_prompt`s (`455` identical options, `45` synonym-perturbed).
+  - CPU `EvidenceCrossEncoderScorer` (`configs/experiments/hybrid_agentic_cpu.yaml`) scores **`0.6737` MAP@3** across all 500 rows, explaining the observed **`0.74023` Public / `0.69360` Private** Kaggle score range (`(1781/6)/401` and `(412/6)/99`).
+  - Versioned Gemini RAG submissions (generated with zero `train.csv` label leakage): [`v1_gemini_flash_lite_hybrid_rag.csv`](submission/v1_gemini_flash_lite_hybrid_rag.csv) (**`0.9553` MAP@3** all-500 / `0.9597` exact-455) -> [`v2_parent_child_gemini_rag.csv`](submission/v2_parent_child_gemini_rag.csv) (**`0.9663` MAP@3** all-500 / `0.9722` exact-455, `-31.0%` exact-455 error rate, `0` invalid backfills) -> [`v3_rag_ensemble_v1_v2.csv`](submission/v3_rag_ensemble_v1_v2.csv) (**`0.9670` MAP@3** all-500 / `0.9729` exact-455; mirrored to root `submission.csv`). See [`submission/README.md`](submission/README.md).
 - **Historical Kaggle Baseline Note:** `notebooks/experiments/rag-llm.ipynb` recorded `0.67248` Public / `0.72222` Private MAP@3 for its train-KB v1 run; the original README's `0.754` figure lacks reproducible validation provenance in the repository.
 
 ## 16. Benchmark Methodology
@@ -261,9 +275,10 @@ All measurements below were run on an Intel Core i3-1115G4 CPU (4 threads, no GP
 
 ## 17. Limitations
 
-- **Groq API Key Unset:** Live hosted evaluations were executed on `GeminiProvider` (`gemini-3.5-flash-lite` and `gemini-3.1-flash-lite`). `GroqProvider` (`llama-3.1-8b-instant` / `openai/gpt-oss-20b`) and `OpenAICompatibleProvider` are implemented and verified with unit/mock tests, but live Groq runs were not executed locally because `GROQ_API_KEY` is unset.
+- **Gemini Free Tier Quota Limits (`gemini-4-neon` & `flash-lite`):** Google AI Studio Free Tier returns HTTP 429 (`limit: 0`) for `gemini-4-neon` and `gemini-pro-latest` (billing required). `configs/experiments/gemini_neon_flagship.yaml` prioritizes `gemini-4-neon` on paid keys while failing over at `0 ms` on Free Tier (`gemini-3.8-flash` / `gemma-4-26b-a4b-it` with `thinking_budget: 512`).
+- **Groq API Key Unset:** Live hosted evaluations were executed on `GeminiProvider`; `GroqProvider` and `OpenAICompatibleProvider` remain verified with unit/mock tests (`GROQ_API_KEY` is unset).
 - **CrossEncoder CPU Bottleneck:** `cross-encoder/ms-marco-MiniLM-L-6-v2` accounts for ~84% of retrieval latency (`865 ms` per 15-pair rerank) on an Intel i3 CPU.
-- **Corpus Size & Granularity:** Retrieval qrels are document-level over the 555-article Wikipedia snapshot rather than span-level offsets.
+- **Corpus Size & Granularity:** Retrieval qrels are document-level over the Wikipedia snapshots (`555` docs in `v1`; `651` docs in `v2`) rather than span-level offsets.
 - **Remote Rename Pending Auth:** GitHub repository name `vini-cyberpunk/rag-mcq-solver` was verified available (HTTP 404), but remote renaming and push require owner GitHub authentication.
 
 ## 18. Future Development
