@@ -420,6 +420,7 @@ class GeminiProvider:
                     continue
                 if (
                     is_transient
+                    and self.config.max_retries > 0
                     and wave_resets < 2
                     and any(m not in self._exhausted_models for m in self._model_candidates)
                 ):

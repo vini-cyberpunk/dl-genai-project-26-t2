@@ -139,3 +139,34 @@ def test_canonical_cluster_consensus_heals_outlier_and_handles_swapped_options()
     assert updated["1"].startswith("B")
     assert updated["2"].startswith("B")
     assert updated["3"].startswith("C")
+    # Unanimous Top-1 variants preserve their own calibrated Rank-2/Rank-3 ordering
+    assert updated["1"] == "B A D"
+    assert updated["2"] == "B D A"
+
+    # Polarity-aware bipartite alignment must not swap "enhances" <-> "reduces" on synonym swaps
+    c1 = MCQQuestion(
+        question_id="10",
+        prompt="Which statement describes MOND?",
+        options={
+            "A": "MOND is a theory that reduces the observed missing baryonic mass.",
+            "B": "MOND is a theory that increases the discrepancy between mass measurements.",
+            "C": "MOND is a theory that explains the missing baryonic mass via cooling.",
+            "D": "MOND is a theory that reduces the discrepancy between mass measurements.",
+            "E": "MOND is a theory that eliminates the observed missing baryonic mass.",
+        },
+    )
+    c2 = MCQQuestion(
+        question_id="11",
+        prompt="Which statement characterizes MOND?",
+        options={
+            "A": "MOND is a framework that reduces the observed missing baryonic mass.",
+            "B": "MOND is a framework that enhances the discrepancy between mass measurements.",
+            "C": "MOND is a principle that explains the missing baryonic mass via cooling.",
+            "D": "MOND is a principle that reduces the discrepancy between mass measurements.",
+            "E": "MOND is a principle that eliminates the observed missing baryonic mass.",
+        },
+    )
+    c_preds = {"10": "D E A", "11": "D E A"}
+    c_upd, c_stats = apply_canonical_cluster_consensus([c1, c2], c_preds)
+    assert c_stats["rows_updated"] == 0
+    assert c_upd == c_preds
