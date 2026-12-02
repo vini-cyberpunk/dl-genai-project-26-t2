@@ -37,6 +37,18 @@ def test_context_assembler_dedup_diversity_and_budget() -> None:
     assert "[C1]" in ctx and "[C3]" in ctx
     assert "C1" in cite_map and "d1_c0" in cite_map
 
+    # Once a top chunk is selected, subsequent chunks below min_rerank_score are filtered out
+    scored = [
+        RetrievedChunk(chunk=c1, score=5.0, rerank_score=4.2, rank=1, retriever_name="test"),
+        RetrievedChunk(chunk=c1_other, score=4.5, rerank_score=-2.0, rank=2, retriever_name="test"),
+        RetrievedChunk(chunk=c2, score=4.0, rerank_score=0.5, rank=3, retriever_name="test"),
+    ]
+    strict_assembler = ContextAssembler(
+        RerankingConfig(top_n_context=3, max_chunks_per_doc=2, max_context_words=50, min_rerank_score=-0.5)
+    )
+    _, strict_selected, _ = strict_assembler.assemble(scored)
+    assert [s.chunk.chunk_id for s in strict_selected] == ["d1_c0", "d2_c0"]
+
 
 def test_strict_parser_never_mines_english_words_or_invents_abc() -> None:
     # Prose with A,B,C,D,E letters inside words MUST NOT become ranked options!

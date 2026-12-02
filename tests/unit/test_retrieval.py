@@ -79,3 +79,31 @@ def test_rrf_fuses_dense_and_bm25_and_manifest_validates(tmp_path: Path) -> None
     wrong_embedder = HashingEmbedder(dimension=128)
     with pytest.raises(ValueError, match="embedding_model mismatch"):
         IndexStore.load(embedder=wrong_embedder, config=cfg)
+
+
+def test_incremental_sibling_embedding_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = make_sample_documents()
+    cfg_v1 = AppConfig(embedding=EmbeddingConfig(backend="hashing", hashing_dim=64))
+    cfg_v1.data.knowledge_base_dir = tmp_path / "kb"
+    cfg_v1.data.index_name = "idx_v1"
+    embedder = HashingEmbedder(dimension=64)
+    IndexStore.build_and_save(docs[:3], embedder=embedder, config=cfg_v1)
+
+    encoded_batches: list[int] = []
+    orig_encode = embedder.encode_passages
+
+    def tracking_encode(texts: list[str], show_progress: bool = False):  # type: ignore[no-untyped-def]
+        encoded_batches.append(len(texts))
+        return orig_encode(texts, show_progress=show_progress)
+
+    monkeypatch.setattr(embedder, "encode_passages", tracking_encode)
+
+    cfg_v2 = AppConfig(embedding=EmbeddingConfig(backend="hashing", hashing_dim=64))
+    cfg_v2.data.knowledge_base_dir = tmp_path / "kb"
+    cfg_v2.data.index_name = "idx_v2"
+    bundle_v2 = IndexStore.build_and_save(docs, embedder=embedder, config=cfg_v2)
+
+    assert bundle_v2.manifest.num_documents == 4
+    # Only chunks belonging to the 4th document are encoded; first 3 docs are reused
+    assert len(encoded_batches) == 1
+    assert encoded_batches[0] < bundle_v2.manifest.num_chunks

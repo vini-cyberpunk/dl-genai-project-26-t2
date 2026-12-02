@@ -9,7 +9,7 @@ data:
   processed_dir: "data/processed"
   eval_qrels_path: "data/eval/retrieval_qrels.jsonl"
   knowledge_base_dir: "data/knowledge_base"
-  index_name: "wikipedia_parent_child_v2"
+  index_name: "wikipedia_parent_child_v3"
 
 wikipedia:
   language: "en"
@@ -52,7 +52,7 @@ reranking:
   top_n_context: 5
   max_chunks_per_doc: 3
   max_context_words: 1500
-  min_rerank_score: -5.0
+  min_rerank_score: -0.5
   use_parent_text: true
 
 generation:

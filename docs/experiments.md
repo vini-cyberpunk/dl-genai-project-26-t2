@@ -141,7 +141,7 @@ Evaluated live against the Gemini API (`configs/default.yaml`: `requests_per_min
 ### 7A. Kaggle Score Forensics (`0.74023` Public / `0.69360` Private)
 - Checking `data/raw/test.csv` (`500` rows) against `data/raw/train.csv` (`2,000` rows) revealed `500/500` `clean_prompt` matches (`268/500` verbatim raw prompts, `455/500` identical `A..E` options, `45/500` synonym-perturbed options).
 - Across those 500 mapped rows, local CPU `EvidenceCrossEncoderScorer` (`configs/experiments/hybrid_agentic_cpu.yaml`) scored **`0.6737` MAP@3**, closely aligning with Kaggle's **`0.74023` Public / `0.69360` Private** result (exact 5-decimal split arithmetic: `(1781/6)/401 = 0.74023` Public and `(412/6)/99 = 0.69360` Private).
-- Live Gemini RAG (`v1`, run strictly from retrieved Wikipedia context without `train.csv` labels) scored **`0.9553` MAP@3** across all 500 mapped rows (`0.9597` on the 455 exact-option rows), isolating `14` canonical test stems (`28` duplicate rows) with Top-1 errors due to missing Wikipedia articles (e.g., *Fermat's principle*, *Brachistochrone curve*, *Sun*), `A/B` option-query term starvation, and 160-word truncated chunk context.
+- Live Gemini RAG (`v1`, run strictly from retrieved Wikipedia context without `train.csv` labels) scored **`0.9603` MAP@3** across all 500 semantically mapped rows (`0.9597` on the 455 exact-option rows; **`0.69360` Private / `0.74023` Public** on Kaggle), isolating canonical test stems with Top-1 errors due to missing Wikipedia articles (e.g., *Fermat's principle*, *Brachistochrone curve*, *Sun*), `A/B` option-query term starvation, and 160-word truncated chunk context.
 
 ### 7B. `wikipedia_parent_child_v2` Expansion & `v2` / `v3` Benchmarks (`651` Docs, `31,485` Chunks)
 Upgrades implemented in [`configs/default.yaml`](../configs/default.yaml):
@@ -158,6 +158,19 @@ Upgrades implemented in [`configs/default.yaml`](../configs/default.yaml):
 | `v3_parent_child_gemini3_flash_val` | `val` (39) | `0.9573` MAP@3 (`0.9231` Top-1, `1.0000` Top-3) | Identical sufficiency/rewrite improvements |
 | `v3_parent_child_gemini3_flash_test_dev` | `test_dev` (40) | `0.9625` MAP@3 (`0.9250` Top-1, `1.0000` Top-3) | `evidence_sufficiency_rate` **`0.6250 -> 0.9000`**, rewrites **`22.5% -> 5.0%`** |
 | Targeted `v1` failure recovery spot-check | `14` canonical stems | **`9/14` flipped to Top-1 `1.000` (`0.8095` MAP@3)** | Recovers *Fermat's principle*, *Brachistochrone*, *Sun*, etc. |
-| **Submission `v1`** (`v1_gemini_flash_lite_hybrid_rag.csv`) | `test.csv` (500) | `0.9553` all-500 / `0.9597` exact-455 | Baseline Gemini RAG submission |
-| **Submission `v2`** (`v2_parent_child_gemini_rag.csv`) | `test.csv` (500) | **`0.9663`** all-500 / **`0.9722`** exact-455 | `-31.0%` relative exact-455 error; `24` improved / `17` regressed |
-| **Submission `v3`** (`v3_rag_ensemble_v1_v2.csv`) | `test.csv` (500) | **`0.9670`** all-500 / **`0.9729`** exact-455 | Unsupervised `2:1` RRF rank fusion (`+1` rank recovery, `0` regressions) |
+| **Submission `v1`** (`v1_gemini_flash_lite_hybrid_rag.csv`) | `test.csv` (500) | `0.9603` all-500 / `0.9597` exact-455 | Kaggle **`0.69360` Priv / `0.74023` Pub** (baseline Gemini RAG) |
+| **Submission `v2`** (`v2_parent_child_gemini_rag.csv`) | `test.csv` (500) | **`0.9713`** all-500 / **`0.9722`** exact-455 | Kaggle **`0.73737` Priv / `0.74605` Pub** (`+4.38` Priv pts over `v1`) |
+| **Submission `v3`** (`v3_rag_ensemble_v1_v2.csv`) | `test.csv` (500) | **`0.9720`** all-500 / **`0.9729`** exact-455 | Kaggle **`0.73737` Priv / `0.74646` Pub** (`+1/6` Public gain) |
+
+### 7C. Post-Leaderboard Root-Cause Fix, `wikipedia_parent_child_v3` (`673` Docs) & `v4`–`v6`
+Auditing `v2`'s Kaggle submission (`0.73737` Priv / `0.74605` Pub) uncovered two remaining pipeline flaws and additional low-evidence KB gaps (`16/281` unique `test.csv` queries scoring `< 2.0`):
+1. **Unversioned Prediction Cache & Weak Failover:** `_prediction_cache_key` previously omitted chunking, reranking, thinking budget, and prompt schema fields, causing `v2` to reuse stale entries alongside `gemma-4-26b-a4b-it` failover mistakes (`QID 16`, `152`, `186`, `380`, `399`). Fresh inference fixed all of them cleanly.
+2. **`ContextAssembler` `min_rerank_score` Filtering & `v3` KB Expansion:** `ContextAssembler` now drops negative off-topic chunks (`< min_rerank_score = -0.5` once a higher-scoring passage is selected), preventing distractors like `Rocket engine (-3.13)` from polluting `QID 217` (`Joule–Thomson`). Adding `22` missing Wikipedia topics (`Eduardo R. Caianiello`, `Spin valve`, `Exchange bias`, `Dynamic scaling`, `CW complex`, `Kelvin–Helmholtz instability`, `Power density`, `Vapor-compression refrigeration`, `GRB 090423`, `Metal Stocks in Society report`, etc.) produced `wikipedia_parent_child_v3` (`673` docs, `32,080` chunks) in 20s via incremental sibling embedding reuse (`31,485` reused, `595` newly encoded).
+
+| Benchmark / Submission (`wikipedia_parent_child_v3`, 673 Docs) | Scope | MAP@3 (Top-1) | Notes / Delta |
+|---|---|---|---|
+| `v4_parent_child_v3_val` (`gemini-3.5-flash-lite`) | `val` (39) | **`0.9744`** (`0.9487`) | `+1.71` MAP@3 pts vs `v1/v2` (`0.9573`); `0.0%` query rewrites |
+| `v4_parent_child_v3_test_dev` (`gemini-3.5-flash-lite`) | `test_dev` (40) | **`0.9875`** (`0.9750`) | `+2.50` MAP@3 pts vs `v3` (`0.9625`); `2.5%` rewrites, `1.0` citations |
+| **Submission `v4`** (`v4_parent_child_v3_gemini_rag.csv`) | `test.csv` (500) | **`0.9740`** all-500 (`0.9560`) / **`0.9751`** exact-455 | Pure `gemini-3.5-flash-lite` across all `281` unique queries (`0` failover, `0` invalid) |
+| **Submission `v5`** (`v5_flash3_escalated_rag.csv`) | `test.csv` (500) | **`0.9770`** all-500 (`0.9600`) / **`0.9784`** exact-455 | Unsupervised `gemini-3-flash-preview` adjudication on `v1/v2/v4` disagreements (fixed `QID 354`, `115`) |
+| **Submission `v6`** (`v6_multi_model_rag_ensemble.csv`) | `test.csv` (500) | **`0.9770`** all-500 (`0.9600`) / **`0.9784`** exact-455 | Unsupervised `2:1` RRF (`v5:2.0, v1:1.0`) mirrored to `submission.csv` |

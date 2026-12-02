@@ -6,7 +6,8 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from mcq_rag.cli import app
+from mcq_rag.cli import _prediction_cache_key, app
+from mcq_rag.config.settings import AppConfig
 from mcq_rag.evaluation.baselines import (
     evaluate_majority_baseline,
     evaluate_tfidf_cosine_baseline,
@@ -80,3 +81,22 @@ def test_cli_help_succeeds() -> None:
     assert res.exit_code == 0
     assert "audit-data" in res.stdout
     assert "build-index" in res.stdout
+
+
+def test_prediction_cache_key_tracks_pipeline_parameters() -> None:
+    q = _make_baseline_questions()[0]
+    cfg_base = AppConfig()
+    cfg_rerank = AppConfig()
+    cfg_rerank.reranking.rerank_query_mode = "clean_prompt"
+    cfg_parent = AppConfig()
+    cfg_parent.reranking.use_parent_text = True
+    cfg_think = AppConfig()
+    cfg_think.generation.thinking_budget = 512
+
+    keys = {
+        _prediction_cache_key(q, cfg_base),
+        _prediction_cache_key(q, cfg_rerank),
+        _prediction_cache_key(q, cfg_parent),
+        _prediction_cache_key(q, cfg_think),
+    }
+    assert len(keys) == 4

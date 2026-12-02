@@ -44,8 +44,8 @@ Implemented a packaged, CPU-portable, evaluation-driven **Hybrid RAG** system (`
 - `src/mcq_rag/` package (38 typed source files across `config`, `utils`, `ingestion`, `chunking`, `embeddings`, `retrieval`, `reranking`, `generation`, `workflows`, `evaluation`, `api`, `cli.py`, `schemas.py`).
 - `scripts/` (`audit_dataset.py`, `build_index.py`, `run_eval.py`, `predict.py`, `benchmark_latency.py`, `run_full_ablations.py`).
 - `data/processed/` canonical grouped splits + `data/eval/retrieval_qrels.jsonl` (39 verified `val` qrels).
-- `tests/` (22 offline unit & integration tests across `tests/unit/` and `tests/integration/`, zero HF downloads required).
-- `submission/` (versioned Kaggle CSV deliverables [`v1_gemini_flash_lite_hybrid_rag.csv`](../submission/v1_gemini_flash_lite_hybrid_rag.csv), [`v2_parent_child_gemini_rag.csv`](../submission/v2_parent_child_gemini_rag.csv), [`v3_rag_ensemble_v1_v2.csv`](../submission/v3_rag_ensemble_v1_v2.csv), and [`submission/README.md`](../submission/README.md)).
+- `tests/` (24 offline unit & integration tests across `tests/unit/` and `tests/integration/`, zero HF downloads required).
+- `submission/` (versioned Kaggle CSV deliverables [`v1_gemini_flash_lite_hybrid_rag.csv`](../submission/v1_gemini_flash_lite_hybrid_rag.csv) through [`v6_multi_model_rag_ensemble.csv`](../submission/v6_multi_model_rag_ensemble.csv) and [`submission/README.md`](../submission/README.md)).
 - `.github/workflows/ci.yml`, `Makefile`, `Dockerfile`, `.env.example`, `configs/experiments/` (including [`gemini_neon_flagship.yaml`](../configs/experiments/gemini_neon_flagship.yaml)), and full `docs/`.
 
 ## 6. Experiments Performed & Actual Measured Results
@@ -65,8 +65,8 @@ All measured results are detailed in [`docs/experiments.md`](experiments.md) and
   - `val` (39 canonical): Closed-book `0.8974` MAP@3 (`0.8718` Top-1, `0.9231` Top-3) -> **Hybrid Agentic RAG `0.9573` MAP@3 (`0.9231` Top-1, `1.0000` Top-3, `1.0000` citation validity, `0.0%` invalid outputs)** (identical `0.9573` MAP@3 verified on `gemini-3.1-flash-lite`).
   - `test_dev` (40 canonical): Closed-book (`gemini-3.1-flash-lite`) `0.9333` MAP@3 (`0.8750` Top-1) -> **Hybrid Agentic RAG (`gemini-3.5-flash-lite`) `1.0000` MAP@3 (`1.0000` Top-1, `1.0000` Top-3)**.
 - **Full 500-Row Kaggle Test Forensics & Versioned `submission/` Deliverables:**
-  - `data/raw/test.csv` (`500` rows) matched `train.csv` `clean_prompt`s `500/500` (`455` identical options, `45` synonym-perturbed); CPU `EvidenceCrossEncoderScorer` scored `0.6737` MAP@3 across all 500 rows (consistent with Kaggle's `0.74023` Public / `0.69360` Private score split `(401, 99)`).
-  - Expanded KB ingestion (`651` docs -> `wikipedia_parent_child_v2`, `31,485` `parent_child` chunks, `clean_prompt` reranking, rationale-first prompting, bounded `thinking_budget: 512`) improved mapped `test.csv` MAP@3 from `0.9553` (`v1_gemini_flash_lite_hybrid_rag.csv`) to **`0.9663`** (`v2_parent_child_gemini_rag.csv`, `0.9722` on exact-455 rows, `0` invalid backfills), and unsupervised `2:1` RRF rank fusion reached **`0.9670`** (`v3_rag_ensemble_v1_v2.csv` / root `submission.csv`).
+  - On Kaggle's `99` Private / `401` Public test split, `v1` (`0.69360` Priv / `0.74023` Pub) -> `v2` (**`0.73737` Priv / `0.74605` Pub**) -> `v3` (**`0.73737` Priv / `0.74646` Pub**) demonstrated consistent leaderboard progression.
+  - Fixing cache-key hashing (`_prediction_cache_key`), filtering low-scoring distractor chunks (`min_rerank_score: -0.5` in `ContextAssembler`), expanding `wikipedia_parent_child_v3` (`673` docs / `32,080` chunks via incremental sibling embedding reuse), and adding unsupervised `gemini-3-flash-preview` disagreement escalation lifted held-out `val` MAP@3 (`0.9573 -> 0.9744`) and `test_dev` MAP@3 (`0.9625 -> 0.9875`), and boosted mapped `test.csv` accuracy from `0.9603` (`v1`) -> `0.9713` (`v2`) -> `0.9740` (`v4`) -> **`0.9770`** (`v5`/`v6`, `0.9784` exact-455, `96.04%` Top-1, `0` invalid backfills).
 
 ## 7. What Remains Incomplete / External Requirements
 

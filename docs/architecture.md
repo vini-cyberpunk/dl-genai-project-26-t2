@@ -45,8 +45,8 @@ flowchart LR
 | `ingestion/` | Dataset splitting & Wikipedia ingestion | `assign_canonical_clusters`, `assign_grouped_folds`, `write_processed_splits`, `WikipediaIngestor` |
 | `chunking/` | Pluggable document splitters | `LegacySentenceChunker`, `SentenceWindowChunker`, `RecursiveTokenChunker`, `ParentChildChunker` |
 | `embeddings/` | Dense embedding backends | `SentenceTransformerEmbedder`, `HashingEmbedder` (offline test backend) |
-| `retrieval/` | Vector, lexical, and fusion search | `FAISSRetriever`, `BM25Retriever`, `HybridRetriever`, `IndexStore` (manifest & atomic load) |
-| `reranking/` | Precision reranking & context building | `CrossEncoderReranker` (`clean_prompt` or inherited query mode), `NoOpReranker`, `ContextAssembler` (`use_parent_text` promotion) |
+| `retrieval/` | Vector, lexical, and fusion search | `FAISSRetriever`, `BM25Retriever`, `HybridRetriever`, `IndexStore` (manifest, atomic load, incremental sibling chunk embedding reuse) |
+| `reranking/` | Precision reranking & context building | `CrossEncoderReranker` (`clean_prompt` or inherited query mode), `NoOpReranker`, `ContextAssembler` (`min_rerank_score` filter + `use_parent_text` promotion) |
 | `generation/` | Prompting, parsing, LLM & scoring backends | `GeminiProvider` (bounded `thinking_budget`/`thinkingLevel`, `limit: 0` failover), `GroqProvider`, `OpenAICompatibleProvider`, `HuggingFaceLocalProvider`, `MockLLMProvider`, `EvidenceCrossEncoderScorer`, rationale-first JSON prompt & balanced-brace `parse_mcq_output` |
 | `workflows/` | Pipeline orchestration | `SinglePassRAGPipeline`, `AgenticMCQWorkflow` (LangGraph `StateGraph`) |
 | `evaluation/` | Metrics, baselines, RAG eval, tracking | `compute_mcq_metrics`, `compute_retrieval_metrics`, `evaluate_rag_groundedness`, `ExperimentTracker` |
@@ -71,7 +71,7 @@ Instead of unvalidated `pickle` blobs, persisted indices in `data/knowledge_base
 
 | Failure Mode | Mitigation |
 |---|---|
-| Stale cache after config change | `IndexStore` validates `manifest.json` against active embedding/chunker settings |
+| Stale cache after config change | `IndexStore` validates `manifest.json` against active embedding/chunker settings and reuses sibling chunk vectors strictly by `(chunk_id, sha1(text))`; `_prediction_cache_key` hashes chunking, reranking, thinking, and prompt schema fields |
 | Wikipedia rate limit / crash mid-build | Per-query JSONL cache (`wiki_cache.jsonl`) + exponential backoff; restart resumes seamlessly |
 | `top_k > ntotal` or empty FAISS index | `FAISSRetriever` clamps `k = min(top_k, ntotal)`, filters `-1` indices, returns `[]` on empty index |
 | LLM outputs prose or malformed JSON | Rationale-first JSON prompt ordering + balanced-brace/fenced `parse_mcq_output` extraction; records `invalid_output_rate` and triggers repair without silent fabrication in eval |

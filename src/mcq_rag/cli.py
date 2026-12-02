@@ -246,15 +246,30 @@ def evaluate(
 def _prediction_cache_key(question: MCQQuestion, cfg: AppConfig) -> str:
     """Stable hash of stripped prompt, options, and active inference configuration."""
     payload = {
+        "prompt_schema": "v2_rationale_first",
         "clean_prompt": question.clean_prompt,
         "options": [question.options[k] for k in ("A", "B", "C", "D", "E")],
         "provider": cfg.generation.provider,
         "model": cfg.generation.model_name,
+        "thinking_budget": cfg.generation.thinking_budget,
+        "max_tokens": cfg.generation.max_tokens,
         "workflow_mode": cfg.workflow.mode,
         "evidence_score_threshold": cfg.workflow.evidence_score_threshold,
         "retrieval_mode": cfg.retrieval.mode,
         "query_mode": cfg.retrieval.query_mode,
+        "dense_top_k": cfg.retrieval.dense_top_k,
+        "bm25_top_k": cfg.retrieval.bm25_top_k,
+        "fusion_top_k": cfg.retrieval.fusion_top_k,
         "reranking_enabled": cfg.reranking.enabled,
+        "rerank_query_mode": cfg.reranking.rerank_query_mode,
+        "top_n_context": cfg.reranking.top_n_context,
+        "max_chunks_per_doc": cfg.reranking.max_chunks_per_doc,
+        "max_context_words": cfg.reranking.max_context_words,
+        "min_rerank_score": cfg.reranking.min_rerank_score,
+        "use_parent_text": cfg.reranking.use_parent_text,
+        "chunk_strategy": cfg.chunking.strategy,
+        "chunk_words": cfg.chunking.chunk_words,
+        "parent_words": cfg.chunking.parent_words,
         "index_name": cfg.data.index_name,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()

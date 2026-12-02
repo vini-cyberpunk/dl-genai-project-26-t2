@@ -120,6 +120,12 @@ class ContextAssembler:
         for cand in ranked_chunks:
             if len(selected) >= self.config.top_n_context:
                 break
+            if (
+                selected
+                and cand.rerank_score is not None
+                and cand.rerank_score < self.config.min_rerank_score
+            ):
+                continue
             if doc_counts[cand.chunk.doc_id] >= self.config.max_chunks_per_doc:
                 continue
 
