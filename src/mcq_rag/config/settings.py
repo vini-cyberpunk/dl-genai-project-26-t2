@@ -73,7 +73,8 @@ class RetrievalConfig(BaseModel):
 class RerankingConfig(BaseModel):
     enabled: bool = True
     model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    rerank_query_mode: Literal["inherit", "clean_prompt"] = "inherit"
+    rerank_query_mode: Literal["inherit", "clean_prompt", "dual_fusion"] = "inherit"
+    dual_clean_weight: float = Field(default=0.60, ge=0.0, le=1.0)
     top_n_context: int = Field(default=4, ge=1, le=20)
     max_chunks_per_doc: int = Field(default=2, ge=1, le=10)
     max_context_words: int = Field(default=700, ge=50, le=8000)
@@ -107,6 +108,11 @@ class WorkflowConfig(BaseModel):
     max_rewrites: int = Field(default=1, ge=0, le=3)
     max_repairs: int = Field(default=1, ge=0, le=3)
     abstain_on_low_evidence: bool = False
+    enable_pairwise_verifier: bool = False
+    verify_score_threshold: float = Field(default=12.0, ge=-10.0, le=25.0)
+    verify_option_jaccard: float = Field(default=0.90, ge=0.0, le=1.01)
+    require_order_invariant_verify: bool = True
+    verifier_min_confidence: Literal["high", "medium"] = "high"
 
 
 class EvaluationConfig(BaseModel):

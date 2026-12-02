@@ -177,3 +177,32 @@ def validate_citations(
             valid.append(normalized_avail[norm])
     rate = len(valid) / len(cited_chunk_ids)
     return valid, rate
+
+
+def parse_pairwise_verify_output(
+    raw_text: str,
+    opt_a: OptionLetter,
+    opt_b: OptionLetter,
+) -> tuple[OptionLetter | None, str]:
+    """Parse head-to-head Top-2 verifier JSON response safely.
+
+    Returns (winner, confidence). Only returns `opt_a` or `opt_b`; never invents choices.
+    """
+    if not raw_text or not raw_text.strip():
+        return None, "low"
+    json_candidate = _extract_json_block(raw_text)
+    if json_candidate is None:
+        return None, "low"
+    try:
+        payload = json.loads(json_candidate)
+    except json.JSONDecodeError:
+        return None, "low"
+    if not isinstance(payload, dict):
+        return None, "low"
+    winner = str(payload.get("winner") or "").strip().upper().rstrip(".")
+    confidence = str(payload.get("confidence") or "medium").strip().lower()
+    if winner == opt_a:
+        return opt_a, confidence
+    if winner == opt_b:
+        return opt_b, confidence
+    return None, "low"

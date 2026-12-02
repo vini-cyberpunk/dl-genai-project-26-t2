@@ -12,9 +12,14 @@ from mcq_rag.evaluation.metrics import (
     score_single_map3,
 )
 from mcq_rag.evaluation.rag_eval import evaluate_rag_groundedness
-from mcq_rag.generation.parser import format_top3, parse_mcq_output, validate_citations
+from mcq_rag.generation.parser import (
+    format_top3,
+    parse_mcq_output,
+    parse_pairwise_verify_output,
+    validate_citations,
+)
 from mcq_rag.generation.providers import GeminiProvider, GroqProvider, OpenAICompatibleProvider
-from mcq_rag.reranking.reranker import ContextAssembler
+from mcq_rag.reranking.reranker import ContextAssembler, LexicalOverlapReranker, apply_reranking
 from mcq_rag.schemas import Chunk, MCQPrediction, MCQQuestion, RetrievedChunk
 
 
@@ -347,3 +352,60 @@ def test_gemini_payload_thinking_config_per_model_family() -> None:
         transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
     )
     assert "thinkingConfig" not in lite._build_payload([{"role": "user", "content": "hi"}], True)["generationConfig"]
+
+
+def test_dual_fusion_reranking_and_pairwise_verify_parser() -> None:
+    c1 = Chunk(chunk_id="d1_c0", doc_id="d1", title="Topic", chunk_index=0, text="Alpha general overview definition.", word_count=4)
+    c2 = Chunk(chunk_id="d1_c1", doc_id="d1", title="Topic", chunk_index=1, text="Detailed 0.782343 MeV numerical constraint mechanism.", word_count=6)
+    ranked_input = [
+        RetrievedChunk(chunk=c1, score=1.0, rank=1, retriever_name="hybrid"),
+        RetrievedChunk(chunk=c2, score=1.0, rank=2, retriever_name="hybrid"),
+    ]
+    cfg = RerankingConfig(rerank_query_mode="dual_fusion", dual_clean_weight=0.5)
+    fused = apply_reranking(
+        LexicalOverlapReranker(),
+        clean_query="What is Alpha?",
+        option_query="What is Alpha? 0.782343 MeV constraint",
+        candidates=ranked_input,
+        config=cfg,
+    )
+    assert len(fused) == 2
+    assert fused[0].rerank_score is not None
+
+    winner, conf = parse_pairwise_verify_output('{"winner": "D", "confidence": "high"}', "B", "D")
+    assert (winner, conf) == ("D", "high")
+    bad_winner, _ = parse_pairwise_verify_output('{"winner": "E", "confidence": "high"}', "B", "D")
+    assert bad_winner is None
+
+
+def test_gemini_transient_503_cools_down_and_recovers_primary() -> None:
+    clock = {"t": 100.0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "gemini-3.1-flash-lite" in str(req.url) and "preview" not in str(req.url) and clock["t"] < 150.0:
+            return httpx.Response(503, text="overloaded")
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": '{"ranked_options": ["A", "B", "C"]}'}]}}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 5, "totalTokenCount": 10},
+            },
+        )
+
+    provider = GeminiProvider(
+        config=GenerationConfig(
+            provider="gemini",
+            model_name="gemini-3.1-flash-lite",
+            fallback_models=["gemini-3.1-flash-lite-preview"],
+            max_retries=3,
+        ),
+        env=EnvSettings(GEMINI_API_KEY="test-gemini-key"),
+        transport=httpx.MockTransport(handler),
+        clock=lambda: clock["t"],
+        sleep_fn=lambda _: None,
+    )
+    r1 = provider.generate([{"role": "user", "content": "q1"}])
+    assert r1.model_name == "gemini-3.1-flash-lite-preview"
+    clock["t"] = 450.0  # past 300s cooldown
+    r2 = provider.generate([{"role": "user", "content": "q2"}])
+    assert r2.model_name == "gemini-3.1-flash-lite"

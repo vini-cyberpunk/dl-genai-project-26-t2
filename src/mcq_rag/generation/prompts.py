@@ -90,3 +90,37 @@ def build_repair_prompt(
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_content},
     ]
+
+
+def build_pairwise_verify_prompt(
+    question: MCQQuestion,
+    context: str,
+    opt_a: str,
+    opt_b: str,
+    *,
+    challenge_first: bool = True,
+) -> list[dict[str, str]]:
+    """Construct a falsification-first head-to-head comparison of top-2 candidates."""
+    prompt_text = question.clean_prompt or question.prompt
+    first, second = (opt_b, opt_a) if challenge_first else (opt_a, opt_b)
+    text_first = question.options[first]  # type: ignore[index]
+    text_second = question.options[second]  # type: ignore[index]
+    user_content = (
+        f"Retrieved Evidence:\n{context}\n\n"
+        f"Question:\n{prompt_text}\n\n"
+        "Compare ONLY these two candidate options word-for-word against the retrieved evidence:\n"
+        f"{first}. {text_first}\n"
+        f"{second}. {text_second}\n\n"
+        "Verification protocol:\n"
+        "1. Check EVERY clause in both candidates against the retrieved passages for subtle contradictions "
+        "(opposite polarity, swapped entities/mechanisms, fabricated qualifiers, wrong numbers/units).\n"
+        "2. A single directly contradicted clause disqualifies an option even if the rest sounds plausible.\n"
+        f'3. Pick strictly one winner: either "{first}" or "{second}". Set `confidence` to "high" ONLY when '
+        "evidence clearly favors one option and/or directly contradicts the other.\n"
+        "- Return ONLY a single JSON object:\n"
+        f'  {{"reason": "clause-level check citing [C1..Ck]", "confidence": "high", "winner": "{first} or {second}"}}'
+    )
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]

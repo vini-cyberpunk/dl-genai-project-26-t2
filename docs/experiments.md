@@ -174,3 +174,27 @@ Auditing `v2`'s Kaggle submission (`0.73737` Priv / `0.74605` Pub) uncovered two
 | **Submission `v4`** (`v4_parent_child_v3_gemini_rag.csv`) | `test.csv` (500) | **`0.9740`** all-500 (`0.9560`) / **`0.9751`** exact-455 | Kaggle **`0.72053` Priv / `0.75519` Pub** (`0.74833` weighted; `+22/6` Pub over `v2`) |
 | **Submission `v5`** (`v5_flash3_escalated_rag.csv`) | `test.csv` (500) | **`0.9770`** all-500 (`0.9600`) / **`0.9784`** exact-455 | Kaggle **`0.73400` Priv / `0.75561` Pub** (`0.75133` weighted best; `+8/6` Priv + `+1/6` Pub vs `v4`) |
 | **Submission `v6`** (`v6_multi_model_rag_ensemble.csv`) | `test.csv` (500) | **`0.9770`** all-500 (`0.9600`) / **`0.9784`** exact-455 | Kaggle **`0.73400` Priv / `0.75561` Pub** (`0.75133` weighted; `2:1` RRF `v5+v1`) |
+
+---
+
+### 7D. Post-`v6` Architectural Upgrades: `dual_fusion` Reranking, Order-Invariant Verifier, & `v7`–`v8` Consensus
+
+After `v5`/`v6`, residual-error analysis identified two remaining error classes: (1) borderline context truncation / rank-1 vs rank-2 minimal-pair swaps, and (2) paraphrase outliers within canonical `test.csv` clusters (e.g., `QID 458` in `C086`, `QID 415` in `C016`).
+
+1. **CrossEncoder `L-6` vs `L-12` & `dual_fusion` Context Ablation (`39` Verified `val` Qrels):**
+   - `ms-marco-MiniLM-L-6-v2` (`clean_prompt`): `50.2s` | `RAW MRR=0.9487`, `R@5=0.9744` | `CTX Hit@1=0.9231`, `R@5=0.9060`, `nDCG@5=0.8952`.
+   - `ms-marco-MiniLM-L-6-v2` (`option_contrast`): `52.9s` | `RAW MRR=0.9338`, `R@5=0.9744` | `CTX Hit@1=0.8974`, `R@5=0.9017`, `nDCG@5=0.8912`.
+   - **`ms-marco-MiniLM-L-6-v2` (`dual_fusion` `0.60*clean + 0.40*option_contrast`)**: `98.1s` | `RAW MRR=0.9487`, `R@5=0.9744` | **`CTX Hit@1=0.9231`, `R@5=0.9188`, `nDCG@5=0.9072`** (strictly highest assembled context `Recall@5` and `nDCG@5`, outperforming `L-12 dual_60_40` at `0.9060 R@5 / 0.9043 nDCG@5 / 195.4s`).
+2. **Held-Out Paraphrase Cluster Benchmark (`val_grouped.csv`, `N = 396`, `39` Clusters, [`val_grouped_consensus_ablation.json`](../artifacts/experiments/val_grouped_consensus_ablation.json)):**
+   - Zero-LLM CPU `EvidenceCrossEncoderScorer` across all `396` noisy/paraphrased validation realizations (`130` unique queries):
+     - `clean_prompt_scorer`: `MAP@3 = 0.5274`, `Top-1 = 0.3687`, `ClusterSemanticAgree = 0.8895`
+     - `clean_prompt + cluster_consensus`: `MAP@3 = 0.5303`, `Top-1 = 0.3687`, `ClusterSemanticAgree = 0.8944`
+     - **`dual_fusion_scorer`**: **`MAP@3 = 0.5316`** (`+0.0042` over `clean_prompt`), `Top-1 = 0.3687`
+     - `dual_fusion + cluster_consensus`: `MAP@3 = 0.5303`, **`ClusterSemanticAgree = 0.8944`** (`38` rows aligned across `39` clusters)
+3. **Order-Invariant Challenge-First Pairwise Verifier (`v7_dual_verified.yaml`):**
+   - `v7_dual_verified_val` (`val` 39): `0.9615` MAP@3 (`0.9231` Top-1, `1.0000` Top-3, `0.9188` `R@5`, `0.9072` `nDCG@5`) exposed Position-A primacy bias in naive single-order verification (`opt_a` listed first & hardcoded in schema example).
+   - Hardened into challenge-first `(opt_b, opt_a)` falsification with reverse-order symmetry confirmation (`require_order_invariant_verify: true`, triggered on `score < 6.5`, `evidence_sufficient=false`, or `Jaccard(opt_1, opt_2) >= 0.90`): `v7_order_invariant_val` (`gemini-3.1-flash-lite`) achieved `0.9573` MAP@3 (`1.0000` Top-3, `0.9487` evidence sufficiency), rejecting position-dependent flips (`QID 1878`) while confirming order-invariant fixes (`QID 305`).
+   - Full `test.csv` batch execution under `v7_dual_verified.yaml` cached **`236/500` rows (`106/281` unique queries)** into `artifacts/cache/predict_cache.jsonl` before encountering sustained upstream Gemini/Gemma HTTP 503 degradation (resumable via `--config configs/experiments/v7_dual_verified.yaml`).
+4. **Label-Free Post-`v6` Submissions (`v7` & `v8`, [`scripts/build_consensus_submissions.py`](../scripts/build_consensus_submissions.py)):**
+   - **Submission `v7`** (`submission/v7_cluster_consensus_rag.csv`): Unsupervised `apply_canonical_cluster_consensus` over `v5` updates `31/500` inconsistent rows across all `200` `test.csv` clusters (notably harmonizing outliers `QID 458` in `C086` `A->B` and `QID 415` in `C016` `E->D`; exact-455 `0.9784` MAP@3, option-aligned all-500 `0.9783`).
+   - **Submission `v8`** (`submission/v8_cross_arch_consensus_ensemble.csv`, mirrored to `submission.csv`): Reciprocal-rank blend across all four verified `500/500` architectures (`v5:1.2/3.0-escalated`, `v2:1.4`, `v4:1.0`, `v1:0.8`) + `apply_canonical_cluster_consensus` (`33` cluster updates), lifting mapped `test.csv` accuracy from `0.9784 ->` **`0.9802` exact-455 MAP@3** (**`0.9800` option-aligned all-500**, `96.04%` Top-1, `0` training labels used).

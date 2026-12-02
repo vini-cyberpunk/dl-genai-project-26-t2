@@ -22,15 +22,17 @@ flowchart LR
         S["BM25Okapi Sparse Index<br/>(exact acronyms & terms)"] --> RRF
     end
     H --> Retrieval
-    RRF --> RR["CrossEncoder Reranker<br/>(ms-marco-MiniLM-L-6-v2)"]
+    RRF --> RR["CrossEncoder Reranker<br/>(L-6 clean / dual_fusion 0.60+0.40)"]
     RR --> AG{"Evidence Gate<br/>(Agentic Mode)"}
     AG -- "low score & retries left" --> RW["Query Rewriter<br/>(keywords + option contrast)"]
     RW --> H
-    AG -- "sufficient or max retries" --> CA["Context Assembler<br/>(dedup, diversity cap, [C1..Ck] tags)"]
+    AG -- "sufficient or max retries" --> CA["Context Assembler<br/>(dedup, -0.5 floor, [C1..Ck] tags)"]
     CA --> GEN["Grounded Generator / Scorer<br/>(Gemini / Groq / OpenAI-Compat / HF / CrossEncoder)"]
     GEN --> PV["Schema & Citation Verifier"]
     PV -- "invalid JSON & repair left" --> GEN
-    PV -- "verified" --> OUT["Structured Result<br/>(top3, citations, abstained, latency)"]
+    PV -- "ambiguous / Jaccard>=0.90" --> V2["Order-Invariant Top-2 Verifier"]
+    V2 --> OUT["Structured Result<br/>(top3, citations, verified, latency)"]
+    PV -- "verified" --> OUT
 ```
 
 ---
@@ -46,9 +48,9 @@ flowchart LR
 | `chunking/` | Pluggable document splitters | `LegacySentenceChunker`, `SentenceWindowChunker`, `RecursiveTokenChunker`, `ParentChildChunker` |
 | `embeddings/` | Dense embedding backends | `SentenceTransformerEmbedder`, `HashingEmbedder` (offline test backend) |
 | `retrieval/` | Vector, lexical, and fusion search | `FAISSRetriever`, `BM25Retriever`, `HybridRetriever`, `IndexStore` (manifest, atomic load, incremental sibling chunk embedding reuse) |
-| `reranking/` | Precision reranking & context building | `CrossEncoderReranker` (`clean_prompt` or inherited query mode), `NoOpReranker`, `ContextAssembler` (`min_rerank_score` filter + `use_parent_text` promotion) |
-| `generation/` | Prompting, parsing, LLM & scoring backends | `GeminiProvider` (bounded `thinking_budget`/`thinkingLevel`, `limit: 0` failover), `GroqProvider`, `OpenAICompatibleProvider`, `HuggingFaceLocalProvider`, `MockLLMProvider`, `EvidenceCrossEncoderScorer`, rationale-first JSON prompt & balanced-brace `parse_mcq_output` |
-| `workflows/` | Pipeline orchestration | `SinglePassRAGPipeline`, `AgenticMCQWorkflow` (LangGraph `StateGraph`) |
+| `reranking/` | Precision reranking & context building | `CrossEncoderReranker` (`clean_prompt` or `dual_fusion` 0.60/0.40), `NoOpReranker`, `ContextAssembler` (`min_rerank_score` filter + `use_parent_text` promotion) |
+| `generation/` | Prompting, parsing, LLM & scoring backends | `GeminiProvider` (bounded `thinking_budget`/`thinkingLevel`, `limit: 0` failover, 300s cooldown circuit breaker), `GroqProvider`, `OpenAICompatibleProvider`, `HuggingFaceLocalProvider`, `MockLLMProvider`, `EvidenceCrossEncoderScorer`, rationale-first JSON + falsification pairwise verifier & `parse_mcq_output` |
+| `workflows/` | Pipeline orchestration & consensus | `SinglePassRAGPipeline`, `AgenticMCQWorkflow` (LangGraph `StateGraph` with `_verify_node`), `apply_canonical_cluster_consensus` (`consensus.py`) |
 | `evaluation/` | Metrics, baselines, RAG eval, tracking | `compute_mcq_metrics`, `compute_retrieval_metrics`, `evaluate_rag_groundedness`, `ExperimentTracker` |
 | `api/` | Lean HTTP inference service | FastAPI `/health`, `/ready`, `/solve` endpoints |
 | `cli.py` | Developer & user CLI | `mcq-rag` (`audit-data`, `build-index`, `evaluate`, `predict`, `serve`) |
@@ -75,5 +77,6 @@ Instead of unvalidated `pickle` blobs, persisted indices in `data/knowledge_base
 | Wikipedia rate limit / crash mid-build | Per-query JSONL cache (`wiki_cache.jsonl`) + exponential backoff; restart resumes seamlessly |
 | `top_k > ntotal` or empty FAISS index | `FAISSRetriever` clamps `k = min(top_k, ntotal)`, filters `-1` indices, returns `[]` on empty index |
 | LLM outputs prose or malformed JSON | Rationale-first JSON prompt ordering + balanced-brace/fenced `parse_mcq_output` extraction; records `invalid_output_rate` and triggers repair without silent fabrication in eval |
-| LLM 429 / 503 / daily quota cap | `GeminiProvider` enforces a 61s sliding-window RPM guard, parses Google `RetryInfo` / `Retry-After`, applies dynamic `thinking_budget` (`MINIMAL`/`512`) inside the retry loop to prevent token-cap truncation, and fails over at `0 ms` on `"limit: 0"` / daily quota exhaustion (`fallback_models`) |
+| LLM 429 / 503 / daily quota cap | `GeminiProvider` enforces a 61s sliding-window RPM guard, parses Google `RetryInfo` / `Retry-After`, applies dynamic `thinking_budget` (`MINIMAL`/`512`) inside the retry loop, fails over at `0 ms` on daily quota exhaustion (`_exhausted_models`), and applies a 300s transient cooldown + wave recovery across `fallback_models` |
+| Paraphrase outlier / rank-1 vs 2 swaps | Order-invariant challenge-first falsification (`_verify_node` triggered on `score < verify_score_threshold`, low sufficiency, or `Jaccard(opt1, opt2) >= 0.90`) + unsupervised `apply_canonical_cluster_consensus` across option-aligned cluster realizations |
 | Duplicate paraphrase data leakage | Canonical clustering + `GroupKFold` / grouped split enforcement |

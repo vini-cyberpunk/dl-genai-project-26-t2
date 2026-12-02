@@ -212,19 +212,56 @@ class GeminiProvider:
         self._clock = clock or time.monotonic
         self._sleep = sleep_fn or time.sleep
         self._request_timestamps: deque[float] = deque()
+        self._exhausted_models: set[str] = set()
+        self._cooldown_until: dict[str, float] = {}
         self._client = httpx.Client(timeout=config.timeout_seconds, transport=transport)
 
-    def _advance_fallback_model(self, reason: str) -> bool:
-        """Switch to next configured fallback model (if any) and reset RPM window."""
-        if self._model_idx + 1 >= len(self._model_candidates):
-            return False
+    def _switch_to_model(self, idx: int, reason: str, *, warn: bool = True) -> None:
         prev = self.model_name
-        self._model_idx += 1
-        self.model_name = self._model_candidates[self._model_idx]
+        self._model_idx = idx
+        self.model_name = self._model_candidates[idx]
         self.endpoint = self._ENDPOINT_TMPL.format(model=self.model_name)
         self._request_timestamps.clear()
-        logger.warning("Failing over Gemini model %s -> %s (%s)", prev, self.model_name, reason)
-        return True
+        if prev != self.model_name and warn:
+            logger.warning("Switching Gemini model %s -> %s (%s)", prev, self.model_name, reason)
+
+    def _restore_cooled_primary(self) -> None:
+        """Promote back to highest-priority non-exhausted model once its cooldown expires."""
+        now = self._clock()
+        for idx, name in enumerate(self._model_candidates):
+            if name in self._exhausted_models:
+                continue
+            if now >= self._cooldown_until.get(name, 0.0):
+                if idx < self._model_idx:
+                    self._switch_to_model(idx, "cooldown expired; restoring preferred model")
+                break
+
+    def _has_available_alternative(self) -> bool:
+        now = self._clock()
+        return any(
+            name != self.model_name
+            and name not in self._exhausted_models
+            and now >= self._cooldown_until.get(name, 0.0)
+            for name in self._model_candidates
+        )
+
+    def _advance_fallback_model(self, reason: str, *, permanent: bool = True) -> bool:
+        """Switch to next available non-exhausted candidate (with optional transient cooldown)."""
+        if permanent:
+            self._exhausted_models.add(self.model_name)
+        else:
+            self._cooldown_until[self.model_name] = self._clock() + 300.0
+        now = self._clock()
+        total = len(self._model_candidates)
+        for offset in range(1, total):
+            idx = (self._model_idx + offset) % total
+            name = self._model_candidates[idx]
+            if name in self._exhausted_models:
+                continue
+            if permanent or now >= self._cooldown_until.get(name, 0.0):
+                self._switch_to_model(idx, reason)
+                return True
+        return False
 
     def _wait_for_rpm_slot(self) -> None:
         """Throttle requests using a 61-second sliding window when requests_per_minute is set."""
@@ -295,8 +332,12 @@ class GeminiProvider:
         return payload
 
     def generate(self, messages: list[dict[str, str]], json_mode: bool = True) -> LLMResponse:
+        self._restore_cooled_primary()
         last_exc: Exception | None = None
         attempt = 0
+        failovers = 0
+        wave_resets = 0
+        max_failovers = len(self._model_candidates) * 2
         while True:
             t0 = time.perf_counter()
             try:
@@ -308,8 +349,9 @@ class GeminiProvider:
                     json=payload,
                 )
                 if _is_daily_quota_error(resp):
-                    if self._advance_fallback_model("daily quota exhausted"):
+                    if self._advance_fallback_model("daily quota exhausted", permanent=True):
                         attempt = 0
+                        failovers += 1
                         continue
                     raise _DailyQuotaExhaustedError(
                         f"Daily quota exhausted for {self.model_name}",
@@ -348,27 +390,51 @@ class GeminiProvider:
                 raise
             except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
                 last_exc = exc
-                if attempt < self.config.max_retries:
+                is_transient = isinstance(exc, httpx.TimeoutException) or (
+                    isinstance(exc, httpx.HTTPStatusError)
+                    and exc.response.status_code in {429, 500, 502, 503, 504}
+                )
+                has_alt = self._has_available_alternative()
+                retry_cap = min(self.config.max_retries, 1) if (is_transient and has_alt) else self.config.max_retries
+                if attempt < retry_cap:
                     sleep_s = self._retry_sleep_seconds(exc, attempt)
                     logger.warning(
                         "Gemini call (%s) attempt %d/%d failed (%s); retrying in %.2fs",
                         self.model_name,
                         attempt + 1,
-                        self.config.max_retries + 1,
+                        retry_cap + 1,
                         exc,
                         sleep_s,
                     )
                     self._sleep(sleep_s)
+                    self._restore_cooled_primary()
                     attempt += 1
                     continue
                 if (
-                    isinstance(exc, httpx.HTTPStatusError)
-                    and exc.response.status_code in {429, 503}
-                    and self._advance_fallback_model(
-                        f"HTTP {exc.response.status_code} after retries"
-                    )
+                    is_transient
+                    and failovers < max_failovers
+                    and self._advance_fallback_model(f"{type(exc).__name__} after retries", permanent=False)
                 ):
                     attempt = 0
+                    failovers += 1
+                    continue
+                if (
+                    is_transient
+                    and wave_resets < 2
+                    and any(m not in self._exhausted_models for m in self._model_candidates)
+                ):
+                    wait_s = 0.05 if self._has_custom_transport else 20.0
+                    logger.warning(
+                        "All Gemini fallbacks temporarily degraded; resetting cooldowns after %.1fs (wave %d/2)",
+                        wait_s,
+                        wave_resets + 1,
+                    )
+                    self._sleep(wait_s)
+                    self._cooldown_until.clear()
+                    self._restore_cooled_primary()
+                    attempt = 0
+                    failovers = 0
+                    wave_resets += 1
                     continue
                 break
         assert last_exc is not None

@@ -12,7 +12,7 @@ from mcq_rag.generation.parser import ParsedMCQOutput, parse_mcq_output
 from mcq_rag.generation.prompts import build_grounded_mcq_prompt, build_repair_prompt
 from mcq_rag.generation.providers import LLMProvider
 from mcq_rag.generation.scoring import EvidenceCrossEncoderScorer
-from mcq_rag.reranking.reranker import BaseReranker, ContextAssembler
+from mcq_rag.reranking.reranker import BaseReranker, ContextAssembler, apply_reranking
 from mcq_rag.retrieval.hybrid import HybridRetriever
 from mcq_rag.schemas import MCQPrediction, MCQQuestion, RetrievedChunk
 from mcq_rag.utils.text import build_search_query
@@ -20,6 +20,8 @@ from mcq_rag.workflows.pipeline import (
     build_rewritten_query,
     compute_lexical_overlap,
     finalize_llm_prediction,
+    options_lexical_jaccard,
+    run_pairwise_verification,
 )
 
 
@@ -29,6 +31,8 @@ class AgentState(TypedDict):
     question: MCQQuestion
     query: str
     query_rewritten: bool
+    pairwise_verified: bool
+    pairwise_flipped: bool
     rewrite_attempts: int
     repair_attempts: int
     raw_hits: list[RetrievedChunk]
@@ -80,12 +84,14 @@ class AgenticMCQWorkflow:
         return {"raw_hits": hits}
 
     def _rerank_node(self, state: AgentState) -> dict[str, Any]:
-        rerank_query = (
-            (state["question"].clean_prompt or state["question"].prompt)
-            if self.config.reranking.rerank_query_mode == "clean_prompt"
-            else state["query"]
+        clean_query = state["question"].clean_prompt or state["question"].prompt
+        reranked = apply_reranking(
+            self.reranker,
+            clean_query=clean_query,
+            option_query=state["query"],
+            candidates=state["raw_hits"],
+            config=self.config.reranking,
         )
-        reranked = self.reranker.rerank(rerank_query, state["raw_hits"])
         return {"reranked_hits": reranked}
 
     def _assess_evidence_node(self, state: AgentState) -> dict[str, Any]:
@@ -163,7 +169,52 @@ class AgenticMCQWorkflow:
             and self.llm_provider is not None
         ):
             return "repair"
+        if self._should_pairwise_verify(state):
+            return "verify"
         return "finalize"
+
+    def _should_pairwise_verify(self, state: AgentState) -> bool:
+        if not self.config.workflow.enable_pairwise_verifier or self.llm_provider is None:
+            return False
+        parsed = state["parsed"]
+        if parsed is None or not parsed.is_valid or len(parsed.ranked_options) < 2:
+            return False
+        hits = state["selected_chunks"]
+        if not hits:
+            return False
+        if not parsed.evidence_sufficient:
+            return True
+        if (
+            options_lexical_jaccard(
+                state["question"], parsed.ranked_options[0], parsed.ranked_options[1]
+            )
+            >= self.config.workflow.verify_option_jaccard
+        ):
+            return True
+        top_score = hits[0].rerank_score
+        if top_score is None:
+            return True
+        return top_score < self.config.workflow.verify_score_threshold
+
+    def _verify_node(self, state: AgentState) -> dict[str, Any]:
+        assert self.llm_provider is not None and state["parsed"] is not None
+        updated_parsed, flipped, p_tok, c_tok, t_tok, cost = run_pairwise_verification(
+            self.llm_provider,
+            state["question"],
+            state["context_text"],
+            state["parsed"],
+            require_order_invariant=self.config.workflow.require_order_invariant_verify,
+            min_confidence=self.config.workflow.verifier_min_confidence,
+        )
+        return {
+            "parsed": updated_parsed,
+            "pairwise_verified": True,
+            "pairwise_flipped": flipped,
+            "prompt_tokens": state["prompt_tokens"] + p_tok,
+            "completion_tokens": state["completion_tokens"] + c_tok,
+            "total_tokens": state["total_tokens"] + t_tok,
+            "estimated_cost_usd": state["estimated_cost_usd"] + cost,
+        }
 
     def _repair_node(self, state: AgentState) -> dict[str, Any]:
         assert self.llm_provider is not None
@@ -206,9 +257,12 @@ class AgenticMCQWorkflow:
             latency_ms=total_ms,
             used_query=state["query"],
             query_rewritten=state["query_rewritten"],
+            pairwise_verified=state["pairwise_verified"],
+            pairwise_flipped=state["pairwise_flipped"],
             attempts=1 + state["rewrite_attempts"] + state["repair_attempts"],
             abstain_on_low_evidence=self.config.workflow.abstain_on_low_evidence,
             backfill_for_submission=state["backfill_for_submission"],
+            parsed_override=state["parsed"],
         )
         return {"final_prediction": pred}
 
@@ -222,6 +276,7 @@ class AgenticMCQWorkflow:
         graph.add_node("assemble", self._assemble_node)
         graph.add_node("generate", self._generate_node)
         graph.add_node("repair", self._repair_node)
+        graph.add_node("verify", self._verify_node)
         graph.add_node("finalize", self._finalize_node)
 
         graph.set_entry_point("normalize")
@@ -238,13 +293,14 @@ class AgenticMCQWorkflow:
         graph.add_conditional_edges(
             "generate",
             self._route_after_generate,
-            {"repair": "repair", "finalize": "finalize"},
+            {"repair": "repair", "verify": "verify", "finalize": "finalize"},
         )
         graph.add_conditional_edges(
             "repair",
             self._route_after_generate,
-            {"repair": "repair", "finalize": "finalize"},
+            {"repair": "repair", "verify": "verify", "finalize": "finalize"},
         )
+        graph.add_edge("verify", "finalize")
         graph.add_edge("finalize", END)
         return graph.compile()
 
@@ -258,6 +314,8 @@ class AgenticMCQWorkflow:
             "question": question,
             "query": "",
             "query_rewritten": False,
+            "pairwise_verified": False,
+            "pairwise_flipped": False,
             "rewrite_attempts": 0,
             "repair_attempts": 0,
             "raw_hits": [],

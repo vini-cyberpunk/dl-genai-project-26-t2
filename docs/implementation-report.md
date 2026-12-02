@@ -41,11 +41,11 @@ Implemented a packaged, CPU-portable, evaluation-driven **Hybrid RAG** system (`
 
 ## 5. What Was Implemented
 
-- `src/mcq_rag/` package (38 typed source files across `config`, `utils`, `ingestion`, `chunking`, `embeddings`, `retrieval`, `reranking`, `generation`, `workflows`, `evaluation`, `api`, `cli.py`, `schemas.py`).
-- `scripts/` (`audit_dataset.py`, `build_index.py`, `run_eval.py`, `predict.py`, `benchmark_latency.py`, `run_full_ablations.py`).
+- `src/mcq_rag/` package (`39` typed source files across `config`, `utils`, `ingestion`, `chunking`, `embeddings`, `retrieval`, `reranking`, `generation`, `workflows`, `evaluation`, `api`, `cli.py`, `schemas.py`, including `dual_fusion` reranking, order-invariant Top-2 verification, `consensus.py`, and 300s transient-cooldown failover).
+- `scripts/` (`audit_dataset.py`, `build_index.py`, `run_eval.py`, `predict.py`, `benchmark_latency.py`, `run_full_ablations.py`, `build_consensus_submissions.py`).
 - `data/processed/` canonical grouped splits + `data/eval/retrieval_qrels.jsonl` (39 verified `val` qrels).
-- `tests/` (24 offline unit & integration tests across `tests/unit/` and `tests/integration/`, zero HF downloads required).
-- `submission/` (versioned Kaggle CSV deliverables [`v1_gemini_flash_lite_hybrid_rag.csv`](../submission/v1_gemini_flash_lite_hybrid_rag.csv) through [`v6_multi_model_rag_ensemble.csv`](../submission/v6_multi_model_rag_ensemble.csv) and [`submission/README.md`](../submission/README.md)).
+- `tests/` (`27` offline unit & integration tests across `tests/unit/` and `tests/integration/`, zero HF downloads required).
+- `submission/` (versioned Kaggle CSV deliverables [`v1_gemini_flash_lite_hybrid_rag.csv`](../submission/v1_gemini_flash_lite_hybrid_rag.csv) through [`v8_cross_arch_consensus_ensemble.csv`](../submission/v8_cross_arch_consensus_ensemble.csv) and [`submission/README.md`](../submission/README.md)).
 - `.github/workflows/ci.yml`, `Makefile`, `Dockerfile`, `.env.example`, `configs/experiments/` (including [`gemini_neon_flagship.yaml`](../configs/experiments/gemini_neon_flagship.yaml)), and full `docs/`.
 
 ## 6. Experiments Performed & Actual Measured Results
@@ -66,7 +66,10 @@ All measured results are detailed in [`docs/experiments.md`](experiments.md) and
   - `test_dev` (40 canonical): Closed-book (`gemini-3.1-flash-lite`) `0.9333` MAP@3 (`0.8750` Top-1) -> **Hybrid Agentic RAG (`gemini-3.5-flash-lite`) `1.0000` MAP@3 (`1.0000` Top-1, `1.0000` Top-3)**.
 - **Full 500-Row Kaggle Test Forensics & Versioned `submission/` Deliverables:**
   - On Kaggle's `99` Private / `401` Public test split, overall weighted MAP@3 progressed cleanly from `v1` (`0.69360` Priv / `0.74023` Pub, `0.73100` weighted) -> `v2` (`0.73737` / `0.74605`, `0.74433`) -> `v3` (`0.73737` / `0.74646`, `0.74466`) -> `v4` (`0.72053` / `0.75519`, `0.74833`) -> **`v5`/`v6` (`0.73400` Priv / `0.75561` Pub, `0.75133` weighted best)**.
-  - Fixing cache-key hashing (`_prediction_cache_key`), filtering low-scoring distractor chunks (`min_rerank_score: -0.5` in `ContextAssembler`), expanding `wikipedia_parent_child_v3` (`673` docs / `32,080` chunks via incremental sibling embedding reuse), and adding unsupervised `gemini-3-flash-preview` disagreement escalation lifted held-out `val` MAP@3 (`0.9573 -> 0.9744`) and `test_dev` MAP@3 (`0.9625 -> 0.9875`), and boosted mapped `test.csv` accuracy from `0.9603` (`v1`) -> `0.9713` (`v2`) -> `0.9740` (`v4`) -> **`0.9770`** (`v5`/`v6`, `0.9784` exact-455, `96.04%` Top-1, `0` invalid backfills).
+  - Fixing cache-key hashing (`_prediction_cache_key`), filtering low-scoring distractor chunks (`min_rerank_score: -0.5` in `ContextAssembler`), expanding `wikipedia_parent_child_v3` (`673` docs / `32,080` chunks via incremental sibling embedding reuse), and adding unsupervised `gemini-3-flash-preview` disagreement escalation lifted held-out `val` MAP@3 (`0.9573 -> 0.9744`) and `test_dev` MAP@3 (`0.9625 -> 0.9875`), and boosted mapped `test.csv` accuracy from `0.9603` (`v1`) -> `0.9713` (`v2`) -> `0.9740` (`v4`) -> `0.9770` (`v5`/`v6`).
+- **Post-`v6` Upgrades (`dual_fusion`, Order-Invariant Verification & `v7`/`v8` Cluster Consensus):**
+  - `L-6` `dual_fusion` reranking (`0.60*clean + 0.40*option_contrast`) raised assembled `val` `Recall@5` (`0.9060 -> 0.9188`), `nDCG@5` (`0.8952 -> 0.9072`), and CPU scorer `val_grouped` (`N=396`) MAP@3 (`0.5274 -> 0.5316`), while `apply_canonical_cluster_consensus` lifted `clean_prompt` `val_grouped` MAP@3 (`0.5274 -> 0.5303`) and semantic paraphrase agreement (`0.8895 -> 0.8944`).
+  - `v7_cluster_consensus_rag.csv` harmonized `31` paraphrase rows across `200` `test.csv` clusters, and `v8_cross_arch_consensus_ensemble.csv` (reciprocal-rank ensemble of `v5, v4, v2, v1` + cluster consensus, mirrored to `submission.csv`) pushed mapped `test.csv` MAP@3 to **`0.9802` exact-455 (`0.9800` option-aligned all-500)** with zero training labels used (`v7_dual_verified.yaml` cached `236/500` rows before upstream Gemini HTTP 503 degradation).
 
 ## 7. What Remains Incomplete / External Requirements
 

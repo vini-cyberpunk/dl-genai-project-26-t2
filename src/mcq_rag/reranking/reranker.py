@@ -81,6 +81,84 @@ class CrossEncoderReranker:
             )
         return reranked
 
+    def rerank_dual(
+        self,
+        clean_query: str,
+        option_query: str,
+        candidates: list[RetrievedChunk],
+        clean_weight: float = 0.60,
+    ) -> list[RetrievedChunk]:
+        """Score both stem-only and option-contrast queries in a single CrossEncoder batch."""
+        if not candidates:
+            return []
+        if clean_query.strip() == option_query.strip():
+            return self.rerank(clean_query, candidates)
+        clean_pairs = [(clean_query, f"{c.chunk.title}: {c.chunk.text}") for c in candidates]
+        opt_pairs = [(option_query, f"{c.chunk.title}: {c.chunk.text}") for c in candidates]
+        all_scores = np.asarray(
+            self.model.predict(clean_pairs + opt_pairs, show_progress_bar=False),
+            dtype=np.float64,
+        )
+        n = len(candidates)
+        clean_scores = all_scores[:n]
+        opt_scores = all_scores[n:]
+        return _fuse_dual_scores(candidates, clean_scores, opt_scores, clean_weight)
+
+
+def _fuse_dual_scores(
+    candidates: list[RetrievedChunk],
+    clean_scores: np.ndarray,
+    opt_scores: np.ndarray,
+    clean_weight: float,
+) -> list[RetrievedChunk]:
+    """Combine clean-prompt and option-contrast score vectors while preserving raw clean logits."""
+    c_span = max(1e-6, float(clean_scores.max() - clean_scores.min()))
+    o_span = max(1e-6, float(opt_scores.max() - opt_scores.min()))
+    c_norm = (clean_scores - clean_scores.min()) / c_span
+    o_norm = (opt_scores - opt_scores.min()) / o_span
+    fused = clean_weight * c_norm + (1.0 - clean_weight) * o_norm
+    order = np.argsort(-fused, kind="stable").tolist()
+    out: list[RetrievedChunk] = []
+    for rank, idx in enumerate(order, start=1):
+        # Preserve raw clean_prompt logit for calibrated evidence threshold & min_rerank_score checks
+        raw_clean = float(clean_scores[idx])
+        out.append(
+            candidates[idx].model_copy(
+                update={"rerank_score": raw_clean, "score": float(fused[idx]), "rank": rank}
+            )
+        )
+    return out
+
+
+def apply_reranking(
+    reranker: BaseReranker | None,
+    clean_query: str,
+    option_query: str,
+    candidates: list[RetrievedChunk],
+    config: RerankingConfig,
+) -> list[RetrievedChunk]:
+    """Dispatch single-view or dual-fusion reranking consistently across workflows."""
+    if reranker is None or not candidates:
+        return candidates
+    if config.rerank_query_mode == "clean_prompt":
+        return reranker.rerank(clean_query, candidates)
+    if config.rerank_query_mode == "dual_fusion":
+        if isinstance(reranker, CrossEncoderReranker):
+            return reranker.rerank_dual(
+                clean_query,
+                option_query,
+                candidates,
+                clean_weight=config.dual_clean_weight,
+            )
+        r_clean = reranker.rerank(clean_query, candidates)
+        r_opt = reranker.rerank(option_query, candidates)
+        clean_map = {h.chunk.chunk_id: (h.rerank_score if h.rerank_score is not None else h.score) for h in r_clean}
+        opt_map = {h.chunk.chunk_id: (h.rerank_score if h.rerank_score is not None else h.score) for h in r_opt}
+        c_arr = np.asarray([clean_map[c.chunk.chunk_id] for c in candidates], dtype=np.float64)
+        o_arr = np.asarray([opt_map[c.chunk.chunk_id] for c in candidates], dtype=np.float64)
+        return _fuse_dual_scores(candidates, c_arr, o_arr, config.dual_clean_weight)
+    return reranker.rerank(option_query, candidates)
+
 
 def build_reranker(config: RerankingConfig, offline_fallback: bool = False) -> BaseReranker:
     """Instantiate configured reranker backend."""

@@ -6,11 +6,21 @@ import time
 from typing import Any
 
 from mcq_rag.config.settings import AppConfig
-from mcq_rag.generation.parser import format_top3, parse_mcq_output, validate_citations
-from mcq_rag.generation.prompts import build_closed_book_mcq_prompt, build_grounded_mcq_prompt
+from mcq_rag.generation.parser import (
+    ParsedMCQOutput,
+    format_top3,
+    parse_mcq_output,
+    parse_pairwise_verify_output,
+    validate_citations,
+)
+from mcq_rag.generation.prompts import (
+    build_closed_book_mcq_prompt,
+    build_grounded_mcq_prompt,
+    build_pairwise_verify_prompt,
+)
 from mcq_rag.generation.providers import LLMProvider
 from mcq_rag.generation.scoring import EvidenceCrossEncoderScorer
-from mcq_rag.reranking.reranker import BaseReranker, ContextAssembler
+from mcq_rag.reranking.reranker import BaseReranker, ContextAssembler, apply_reranking
 from mcq_rag.retrieval.hybrid import HybridRetriever
 from mcq_rag.schemas import MCQPrediction, MCQQuestion, RetrievedChunk
 from mcq_rag.utils.text import build_search_query, tokenize_lexical
@@ -43,6 +53,68 @@ def compute_lexical_overlap(query: str, chunks: list[RetrievedChunk]) -> float:
     return len(q_toks & doc_toks) / len(q_toks)
 
 
+def options_lexical_jaccard(question: MCQQuestion, opt_a: str, opt_b: str) -> float:
+    """Measure lexical overlap between two option texts to spot minimal-pair clause swaps."""
+    tok_a = set(tokenize_lexical(question.options.get(opt_a, "")))  # type: ignore[call-overload]
+    tok_b = set(tokenize_lexical(question.options.get(opt_b, "")))  # type: ignore[call-overload]
+    union = tok_a | tok_b
+    return (len(tok_a & tok_b) / len(union)) if union else 0.0
+
+
+def run_pairwise_verification(
+    llm_provider: LLMProvider,
+    question: MCQQuestion,
+    context_text: str,
+    parsed: ParsedMCQOutput,
+    *,
+    require_order_invariant: bool = True,
+    min_confidence: str = "high",
+) -> tuple[ParsedMCQOutput, bool, int, int, int, float]:
+    """Compare Top-1 vs Top-2 challenge-first and flip only on confirmed (optionally order-invariant) wins."""
+    if not parsed.is_valid or len(parsed.ranked_options) < 2:
+        return parsed, False, 0, 0, 0, 0.0
+    opt_a, opt_b = parsed.ranked_options[0], parsed.ranked_options[1]
+    allowed = {"high"} if min_confidence == "high" else {"high", "medium"}
+
+    resp1 = llm_provider.generate(
+        build_pairwise_verify_prompt(question, context_text, opt_a, opt_b, challenge_first=True),
+        json_mode=True,
+    )
+    winner1, conf1 = parse_pairwise_verify_output(resp1.content, opt_a, opt_b)
+    p_tok, c_tok, t_tok, cost = (
+        resp1.prompt_tokens,
+        resp1.completion_tokens,
+        resp1.total_tokens,
+        resp1.estimated_cost_usd,
+    )
+
+    should_flip = winner1 == opt_b and conf1 in allowed
+    if should_flip and require_order_invariant:
+        resp2 = llm_provider.generate(
+            build_pairwise_verify_prompt(question, context_text, opt_a, opt_b, challenge_first=False),
+            json_mode=True,
+        )
+        winner2, conf2 = parse_pairwise_verify_output(resp2.content, opt_a, opt_b)
+        p_tok += resp2.prompt_tokens
+        c_tok += resp2.completion_tokens
+        t_tok += resp2.total_tokens
+        cost += resp2.estimated_cost_usd
+        should_flip = winner2 == opt_b and conf2 != "low"
+
+    updated_parsed = parsed
+    if should_flip:
+        new_ranked = [opt_b, opt_a, *parsed.ranked_options[2:]]
+        updated_parsed = ParsedMCQOutput(
+            ranked_options=new_ranked,
+            evidence_sufficient=parsed.evidence_sufficient,
+            cited_chunk_ids=parsed.cited_chunk_ids,
+            rationale=f"{parsed.rationale} [Verified flip {opt_a}->{opt_b}]".strip(),
+            is_valid=True,
+            parse_method=parsed.parse_method,
+        )
+    return updated_parsed, should_flip, p_tok, c_tok, t_tok, cost
+
+
 def finalize_llm_prediction(
     question: MCQQuestion,
     raw_content: str,
@@ -55,12 +127,15 @@ def finalize_llm_prediction(
     latency_ms: float,
     used_query: str,
     query_rewritten: bool = False,
+    pairwise_verified: bool = False,
+    pairwise_flipped: bool = False,
     attempts: int = 1,
     abstain_on_low_evidence: bool = False,
     backfill_for_submission: bool = False,
+    parsed_override: ParsedMCQOutput | None = None,
 ) -> MCQPrediction:
     """Parse raw LLM text, verify citations against supplied context, and build MCQPrediction."""
-    parsed = parse_mcq_output(raw_content)
+    parsed = parsed_override if parsed_override is not None else parse_mcq_output(raw_content)
     valid_cites, cite_rate = validate_citations(parsed.cited_chunk_ids, set(citation_map.keys()))
     abstained = abstain_on_low_evidence and (
         (not parsed.evidence_sufficient) or (not selected_chunks)
@@ -91,6 +166,8 @@ def finalize_llm_prediction(
         total_tokens=total_tokens,
         estimated_cost_usd=estimated_cost_usd,
         query_rewritten=query_rewritten,
+        pairwise_verified=pairwise_verified,
+        pairwise_flipped=pairwise_flipped,
         attempts=attempts,
         used_query=used_query,
         raw_output=raw_content,
@@ -134,12 +211,14 @@ class SinglePassRAGPipeline:
             if self.retriever is None:
                 raise ValueError("Retriever is required unless closed_book=True.")
             query_used, candidates = self.retriever.retrieve_for_question(question)
-            rerank_query = (
-                (question.clean_prompt or question.prompt)
-                if self.config.reranking.rerank_query_mode == "clean_prompt"
-                else query_used
+            clean_query = question.clean_prompt or question.prompt
+            reranked = apply_reranking(
+                self.reranker,
+                clean_query=clean_query,
+                option_query=query_used,
+                candidates=candidates,
+                config=self.config.reranking,
             )
-            reranked = self.reranker.rerank(rerank_query, candidates) if self.reranker else candidates
             context_text, selected_chunks, citation_map = self.context_assembler.assemble(reranked)
 
         if self.option_scorer is not None:

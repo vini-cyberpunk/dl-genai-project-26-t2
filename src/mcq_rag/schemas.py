@@ -126,6 +126,8 @@ class MCQPrediction(BaseModel):
     total_tokens: int = 0
     estimated_cost_usd: float = 0.0
     query_rewritten: bool = False
+    pairwise_verified: bool = False
+    pairwise_flipped: bool = False
     attempts: int = 1
     used_query: str = ""
     raw_output: str = ""

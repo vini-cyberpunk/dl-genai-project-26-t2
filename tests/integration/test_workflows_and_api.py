@@ -100,6 +100,64 @@ def test_single_pass_and_agentic_workflow_behaviors(tmp_path: Path) -> None:
     assert agent_pred.is_valid_output is True
     assert agent_pred.ranked_options == ["B", "A", "C"]
 
+    # 3. Pairwise semantic verification node flips Top-1 <-> Top-2 when verifier prefers rank-2
+    verify_calls = {"n": 0}
+
+    def verifier_responder(_: list[dict[str, str]]) -> str:
+        verify_calls["n"] += 1
+        if verify_calls["n"] == 1:
+            return json.dumps(
+                {
+                    "ranked_options": ["B", "C", "A"],
+                    "evidence_sufficient": True,
+                    "cited_chunk_ids": ["C1"],
+                    "rationale": "Initial pick B.",
+                }
+            )
+        return json.dumps({"winner": "C", "confidence": "high", "reason": "C matches [C1] polarity."})
+
+    verify_cfg = cfg.model_copy(
+        update={
+            "workflow": WorkflowConfig(
+                mode="agentic",
+                evidence_score_threshold=-5.0,
+                enable_pairwise_verifier=True,
+                verify_score_threshold=20.0,
+            )
+        }
+    )
+    verify_agent = AgenticMCQWorkflow(
+        bundle.hybrid, reranker, verify_cfg, llm_provider=MockLLMProvider(responder=verifier_responder)
+    )
+    v_pred = verify_agent.run(questions[0])
+    assert v_pred.pairwise_verified is True
+    assert v_pred.pairwise_flipped is True
+    assert v_pred.ranked_options == ["C", "B", "A"]
+
+    # Position bias guard: if verifier always picks whichever option appears first, do NOT flip
+    def position_biased_responder(messages: list[dict[str, str]]) -> str:
+        user_msg = messages[-1]["content"]
+        if "Compare ONLY these two candidate options" not in user_msg:
+            return json.dumps(
+                {
+                    "ranked_options": ["B", "C", "A"],
+                    "evidence_sufficient": True,
+                    "cited_chunk_ids": ["C1"],
+                    "rationale": "Initial pick B.",
+                }
+            )
+        after_header = user_msg.split("against the retrieved evidence:\n", 1)[1]
+        first_letter = after_header.strip()[0]
+        return json.dumps({"winner": first_letter, "confidence": "high", "reason": "Primacy bias."})
+
+    bias_agent = AgenticMCQWorkflow(
+        bundle.hybrid, reranker, verify_cfg, llm_provider=MockLLMProvider(responder=position_biased_responder)
+    )
+    bias_pred = bias_agent.run(questions[0])
+    assert bias_pred.pairwise_verified is True
+    assert bias_pred.pairwise_flipped is False
+    assert bias_pred.ranked_options == ["B", "C", "A"]
+
 
 def test_fastapi_endpoints_end_to_end(tmp_path: Path) -> None:
     docs = make_sample_documents()

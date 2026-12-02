@@ -24,9 +24,9 @@ Auditing the original dataset (`data/raw/train.csv`, 2,000 rows) revealed two co
 
 - **Leak-Free Evaluation Infrastructure:** Canonical clustering + 5-fold `StratifiedGroupKFold` (`data/processed/`), 39 manually verified document-level retrieval qrels (`data/eval/retrieval_qrels.jsonl`), deterministic RAG groundedness metrics, and JSON/Markdown experiment tracking (`artifacts/experiments/`).
 - **Restart-Safe Wikipedia Ingestion:** MediaWiki `httpx` client fetching full per-title plain-text extracts with scaffolding-stripped queries, round-robin option-term search allocation, `Retry-After`/429 exponential backoff, JSONL checkpoint caching, incremental `--expand-existing` updates, and full document/URL provenance (`555` docs in `v1`; `651` in `v2`; `673` targeted-gap docs in `v3`, `0` missed queries).
-- **Pluggable Chunking & Hybrid Retrieval:** Benchmarks four chunkers (`legacy_sentence`, `sentence_window`, `recursive_token`, `parent_child`), three dense embedders (`all-MiniLM-L6-v2`, `BAAI/bge-small-en-v1.5`, `intfloat/e5-small-v2`), sparse `BM25Okapi`, Reciprocal Rank Fusion (`k0=60`), and option-contrast query expansion. Active default `wikipedia_parent_child_v3` indexes `32,080` child chunks (`140w`/`28w` overlap) mapped to `360w` parent windows using incremental sibling-index embedding reuse.
+- **Pluggable Chunking & Hybrid Retrieval:** Benchmarks four chunkers (`legacy_sentence`, `sentence_window`, `recursive_token`, `parent_child`), three dense embedders (`all-MiniLM-L6-v2`, `BAAI/bge-small-en-v1.5`, `intfloat/e5-small-v2`), sparse `BM25Okapi`, Reciprocal Rank Fusion (`k0=60`), option-contrast query expansion, and `dual_fusion` (`0.60*clean + 0.40*option_contrast`) CrossEncoder reranking. Active default `wikipedia_parent_child_v3` indexes `32,080` child chunks (`140w`/`28w` overlap) mapped to `360w` parent windows using incremental sibling-index embedding reuse.
 - **Diverse Multi-Chunk Context & Strict Parsing:** Deduplicated, `min_rerank_score`-filtered (`-0.5`), per-document-capped (`<= 3/doc`, `top_n_context=5`, `<= 1500` words) parent-window `[C1..Ck]` context assembly; rationale-first JSON prompting and balanced-brace JSON extraction with zero silent answer fabrication during evaluation (`invalid_output_rate` and `abstention_rate` tracked explicitly).
-- **Dual Workflow Orchestration:** Clean `SinglePassRAGPipeline` and calibrated conditional LangGraph `AgenticMCQWorkflow` (evidence-gated query rewriting + JSON schema repair).
+- **Dual Workflow Orchestration & Consensus:** Clean `SinglePassRAGPipeline`, calibrated conditional LangGraph `AgenticMCQWorkflow` (evidence-gated query rewriting, JSON schema repair, and challenge-first order-invariant Top-2 pairwise verification), plus unsupervised `apply_canonical_cluster_consensus` (`--cluster-consensus`) across aligned paraphrase realizations.
 - **Production Tooling:** `uv` lockfile with lean CPU PyTorch, Pydantic v2 config validation, structured logging, Typer CLI (`mcq-rag`), FastAPI service (`/health`, `/ready`, `/solve`), Dockerfile, Ruff, Mypy, and offline `pytest` suite.
 
 ## 4. Architecture Diagram
@@ -40,7 +40,7 @@ flowchart LR
         S["BM25Okapi<br/>(title + body tokens)"] --> RRF
     end
     H --> Retrieval
-    RRF --> RR["CrossEncoder Reranker<br/>(ms-marco-MiniLM-L-6-v2)"]
+    RRF --> RR["CrossEncoder Reranker<br/>(L-6 clean / dual_fusion 0.60+0.40)"]
     RR --> AG{"Evidence Gate<br/>(top_score < threshold?)"}
     AG -- "low evidence & retries left" --> RW["Query Rewriter<br/>(salient terms + 2x top_k)"]
     RW --> H
@@ -48,7 +48,9 @@ flowchart LR
     CA --> GEN["Generator / Scorer<br/>(Gemini / Groq / OpenAI-Compat / HF / CrossEncoder)"]
     GEN --> PV["JSON & Citation Verifier"]
     PV -- "invalid JSON & repair left" --> GEN
-    PV -- "verified" --> OUT["Structured MCQPrediction<br/>(top3, citations, latency, tokens)"]
+    PV -- "ambiguous / Jaccard>=0.90" --> V2["Order-Invariant Top-2 Verifier"]
+    V2 --> OUT["Structured MCQPrediction<br/>(top3, citations, verified, latency)"]
+    PV -- "verified" --> OUT
 ```
 
 ## 5. Retrieval Pipeline
@@ -98,9 +100,9 @@ rag-mcq-solver/
 │   ├── experiments/              # Original RAG Kaggle notebook
 │   └── archive/                  # Historical milestone 1-5 notebooks
 ├── scripts/                      # Standalone runners & latency/ablation scripts
-├── submission/                   # Versioned Kaggle submission CSVs (v1..v6), leaderboard forensics & README
-├── src/mcq_rag/                  # Packaged source library (38 typed files: CLI, API, RAG core, eval)
-└── tests/                        # Unit & offline integration test suite (24 tests)
+├── submission/                   # Versioned Kaggle submission CSVs (v1..v8), leaderboard forensics & README
+├── src/mcq_rag/                  # Packaged source library (39 typed files: CLI, API, RAG core, eval)
+└── tests/                        # Unit & offline integration test suite (27 tests)
 ```
 
 ## 8. Installation Instructions
@@ -170,8 +172,11 @@ uv run python scripts/run_full_ablations.py
 Generate Kaggle-formatted `ID,Prediction` CSV predictions with crash-resilient incremental caching and exact `(clean_prompt, options A..E)` deduplication (cutting 500 `test.csv` rows to 281 unique queries):
 
 ```bash
-# Hosted Gemini Hybrid Agentic RAG (configs/default.yaml -> submission/):
-uv run mcq-rag predict --input data/raw/test.csv --output submission/v4_parent_child_v3_gemini_rag.csv
+# Hosted Gemini Hybrid Agentic RAG + cluster consensus (configs/default.yaml -> submission/):
+uv run mcq-rag predict --input data/raw/test.csv --output submission/v7_dual_verified_rag.csv --config configs/experiments/v7_dual_verified.yaml --cluster-consensus
+
+# Label-free canonical cluster consensus & cross-architecture ensemble (v7 & v8):
+uv run python scripts/build_consensus_submissions.py
 
 # Hosted Gemini-4 Neon preset (paid/billed key, auto-failover on Free Tier):
 uv run mcq-rag predict \
@@ -265,7 +270,9 @@ All measurements below were run on an Intel Core i3-1115G4 CPU (4 threads, no GP
 - **Perturbation Consistency:** `94.87%` Top-1 agreement and `92.31%` exact Top-3 ordering agreement across paired canonical vs. wrapper/synonym-perturbed validation questions.
 - **Full 500-Row Test Forensics & Kaggle Submission Progression (`submission/`):**
   - **Kaggle Leaderboard Results (`99` Private / `401` Public split, 5-decimal floor match):** [`v1`](submission/v1_gemini_flash_lite_hybrid_rag.csv) (`0.69360` Priv / `0.74023` Pub, `0.73100` weighted) -> [`v2`](submission/v2_parent_child_gemini_rag.csv) (`0.73737` Priv / `0.74605` Pub) -> [`v3`](submission/v3_rag_ensemble_v1_v2.csv) (`0.73737` Priv / `0.74646` Pub) -> [`v4`](submission/v4_parent_child_v3_gemini_rag.csv) (`0.72053` Priv / `0.75519` Pub) -> [`v5`](submission/v5_flash3_escalated_rag.csv) / [`v6`](submission/v6_multi_model_rag_ensemble.csv) (**`0.73400` Priv / `0.75561` Pub**, **`0.75133` weighted best** across 500 rows, surpassing the legacy `0.754` public baseline).
-  - **Root-Cause Audit & `v4`–`v6` Gains (zero `train.csv` labels used):** Fixing unversioned `_prediction_cache_key` collisions, dropping negative distractors (`min_rerank_score: -0.5`), expanding missing topics into `wikipedia_parent_child_v3` (`673` docs), and escalating unsupervised `v1/v2/v4` disagreements to `gemini-3-flash-preview` raised mapped `test.csv` MAP@3 cleanly from `0.9603` (`v1`) -> `0.9713` (`v2`) -> `0.9740` (`v4`, `0.9751` exact-455) -> **`0.9770` (`v5`/`v6`, `0.9784` exact-455, `96.04%` Top-1)** (mirrored to `submission.csv`). See [`submission/README.md`](submission/README.md).
+  - **Root-Cause Audit, `dual_fusion`, & `v7`–`v8` Deliverables (zero `train.csv` labels used):**
+    - `L-6 dual_fusion` reranking (`0.60*clean + 0.40*option_contrast`) raised `val` qrel context `Recall@5` (`0.9060 -> 0.9188`), `nDCG@5` (`0.8952 -> 0.9072`), and CPU scorer `val_grouped` (`N=396`) MAP@3 (`0.5274 -> 0.5316`), while `apply_canonical_cluster_consensus` improved `clean_prompt` `val_grouped` MAP@3 (`0.5274 -> 0.5303`) and semantic paraphrase consistency (`0.8895 -> 0.8944`).
+    - [`v7_cluster_consensus_rag.csv`](submission/v7_cluster_consensus_rag.csv) harmonizes `31` inconsistent paraphrase rows across `200` `test.csv` clusters over `v5`, and [`v8_cross_arch_consensus_ensemble.csv`](submission/v8_cross_arch_consensus_ensemble.csv) (cross-architecture RRF of `v5, v4, v2, v1` + cluster consensus, mirrored to [`submission.csv`](submission.csv)) pushes mapped `test.csv` accuracy from `0.9784 ->` **`0.9802` exact-455 (`0.9800` option-aligned all-500, `96.04%` Top-1)**. See [`submission/README.md`](submission/README.md) and [`docs/experiments.md`](docs/experiments.md).
 - **Historical Kaggle Baseline Note:** `notebooks/experiments/rag-llm.ipynb` recorded `0.67248` Public / `0.72222` Private MAP@3 for its train-KB v1 run; the original README's `0.754` figure lacks reproducible validation provenance in the repository.
 
 ## 16. Benchmark Methodology

@@ -15,6 +15,7 @@ from mcq_rag.evaluation.baselines import (
 )
 from mcq_rag.evaluation.tracker import ExperimentRecord, ExperimentTracker
 from mcq_rag.schemas import MCQQuestion
+from mcq_rag.workflows.consensus import apply_canonical_cluster_consensus
 
 
 def _make_baseline_questions() -> list[MCQQuestion]:
@@ -100,3 +101,41 @@ def test_prediction_cache_key_tracks_pipeline_parameters() -> None:
         _prediction_cache_key(q, cfg_think),
     }
     assert len(keys) == 4
+
+
+def test_canonical_cluster_consensus_heals_outlier_and_handles_swapped_options() -> None:
+    q1 = MCQQuestion(
+        question_id="1",
+        prompt="What is the contrast between active and passive transport in cells?",
+        options={
+            "A": "Both require ATP energy",
+            "B": "Active transport uses ATP while passive transport follows gradients",
+            "C": "Passive uses ATP",
+            "D": "Neither crosses membranes",
+            "E": "Only osmosis exists",
+        },
+    )
+    q2 = MCQQuestion(
+        question_id="2",
+        prompt="What is the variation between active and passive transport in cells?",
+        options=dict(q1.options),
+    )
+    # Variant 3 has an outlier prediction A, plus swapped options B <-> C!
+    q3 = MCQQuestion(
+        question_id="3",
+        prompt="What is the difference between active and passive transport in cells?",
+        options={
+            "A": q1.options["A"],
+            "B": q1.options["C"],
+            "C": q1.options["B"],
+            "D": q1.options["D"],
+            "E": q1.options["E"],
+        },
+    )
+    preds = {"1": "B A D", "2": "B D A", "3": "A C B"}
+    updated, stats = apply_canonical_cluster_consensus([q1, q2, q3], preds)
+    assert stats["rows_updated"] >= 1
+    # Variant 3's aligned meaning for q1's B is letter C
+    assert updated["1"].startswith("B")
+    assert updated["2"].startswith("B")
+    assert updated["3"].startswith("C")

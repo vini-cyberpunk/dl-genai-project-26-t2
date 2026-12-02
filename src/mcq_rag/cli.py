@@ -37,6 +37,7 @@ from mcq_rag.schemas import MCQQuestion
 from mcq_rag.utils.logging import configure_logging
 from mcq_rag.utils.seeding import set_global_seed
 from mcq_rag.workflows.agent_graph import AgenticMCQWorkflow
+from mcq_rag.workflows.consensus import apply_canonical_cluster_consensus
 from mcq_rag.workflows.pipeline import SinglePassRAGPipeline
 
 app = typer.Typer(
@@ -255,13 +256,20 @@ def _prediction_cache_key(question: MCQQuestion, cfg: AppConfig) -> str:
         "max_tokens": cfg.generation.max_tokens,
         "workflow_mode": cfg.workflow.mode,
         "evidence_score_threshold": cfg.workflow.evidence_score_threshold,
+        "enable_pairwise_verifier": cfg.workflow.enable_pairwise_verifier,
+        "verify_score_threshold": cfg.workflow.verify_score_threshold,
+        "verify_option_jaccard": cfg.workflow.verify_option_jaccard,
+        "require_order_invariant_verify": cfg.workflow.require_order_invariant_verify,
+        "verifier_min_confidence": cfg.workflow.verifier_min_confidence,
         "retrieval_mode": cfg.retrieval.mode,
         "query_mode": cfg.retrieval.query_mode,
         "dense_top_k": cfg.retrieval.dense_top_k,
         "bm25_top_k": cfg.retrieval.bm25_top_k,
         "fusion_top_k": cfg.retrieval.fusion_top_k,
         "reranking_enabled": cfg.reranking.enabled,
+        "reranker_model": cfg.reranking.model_name,
         "rerank_query_mode": cfg.reranking.rerank_query_mode,
+        "dual_clean_weight": cfg.reranking.dual_clean_weight,
         "top_n_context": cfg.reranking.top_n_context,
         "max_chunks_per_doc": cfg.reranking.max_chunks_per_doc,
         "max_context_words": cfg.reranking.max_context_words,
@@ -287,6 +295,10 @@ def predict(
         "artifacts/cache/predict_cache.jsonl"
     ),
     no_cache: Annotated[bool, typer.Option("--no-cache", help="Disable dedup/resume cache")] = False,
+    cluster_consensus: Annotated[
+        bool,
+        typer.Option("--cluster-consensus", help="Apply unsupervised paraphrase majority consensus per canonical cluster"),
+    ] = False,
 ) -> None:
     """Run RAG predictions on an MCQ CSV and export Kaggle-formatted predictions."""
     cfg, _ = load_config(config)
@@ -343,6 +355,16 @@ def predict(
     finally:
         if cache_fh is not None:
             cache_fh.close()
+
+    if cluster_consensus and rows_out:
+        top3_map = {r["ID"]: r["Prediction"] for r in rows_out}
+        cons_map, cons_stats = apply_canonical_cluster_consensus(questions, top3_map)
+        for row in rows_out:
+            row["Prediction"] = cons_map[row["ID"]]
+        typer.echo(
+            f"Applied canonical cluster consensus across {cons_stats['clusters']} clusters "
+            f"(updated {cons_stats['rows_updated']} rows)"
+        )
 
     with output_csv.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=["ID", "Prediction"])
