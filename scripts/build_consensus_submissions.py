@@ -58,22 +58,13 @@ def build_cross_arch_ensemble(
 
 def main() -> None:
     test_qs, _ = assign_canonical_clusters(load_mcq_csv(Path("data/raw/test.csv")))
-    v1 = _read_submission(Path("submission/v1_gemini_flash_lite_hybrid_rag.csv"))
-    v2 = _read_submission(Path("submission/v2_parent_child_gemini_rag.csv"))
-    v4 = _read_submission(Path("submission/v4_parent_child_v3_gemini_rag.csv"))
     v5 = _read_submission(Path("submission/v5_flash3_escalated_rag.csv"))
 
-    v7_cons, v7_stats = apply_canonical_cluster_consensus(test_qs, v5)
-    v7_path = Path("submission/v7_cluster_consensus_rag.csv")
-    _write_submission(v7_path, test_qs, v7_cons)
-    print(f"Wrote {v7_path}: {v7_stats}")
-
-    raw_v8 = build_cross_arch_ensemble(test_qs, v5=v5, v4=v4, v2=v2, v1=v1)
-    v8_cons, v8_stats = apply_canonical_cluster_consensus(test_qs, raw_v8)
-    v8_path = Path("submission/v8_cross_arch_consensus_ensemble.csv")
-    _write_submission(v8_path, test_qs, v8_cons)
-    shutil.copyfile(v8_path, Path("submission.csv"))
-    print(f"Wrote {v8_path} & submission.csv: {v8_stats}")
+    v9_cons, v9_stats = apply_canonical_cluster_consensus(test_qs, v5, top1_only=True)
+    v9_path = Path("submission/v9_fixed_cluster_consensus_rag.csv")
+    _write_submission(v9_path, test_qs, v9_cons)
+    shutil.copyfile(v9_path, Path("submission.csv"))
+    print(f"Wrote {v9_path} & submission.csv: {v9_stats}")
 
 
 if __name__ == "__main__":

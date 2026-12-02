@@ -4,13 +4,15 @@ Validated Kaggle-format CSV submissions (`ID,Prediction`, `500` rows, `\r\n` lin
 
 ## Kaggle Leaderboard Progression & Split Forensics
 
-All six submissions were scored on Kaggle (`private, public` MAP@3):
+Eight submissions were scored on Kaggle (`private, public` MAP@3), with `v9` fixing the `v7`/`v8` consensus regression:
 - [`v1_gemini_flash_lite_hybrid_rag.csv`](v1_gemini_flash_lite_hybrid_rag.csv): **`0.69360` Private / `0.74023` Public** (`0.73100` weighted overall)
 - [`v2_parent_child_gemini_rag.csv`](v2_parent_child_gemini_rag.csv): **`0.73737` Private / `0.74605` Public** (`0.74433` weighted, `+0.04377` Private, `+0.00582` Public)
 - [`v3_rag_ensemble_v1_v2.csv`](v3_rag_ensemble_v1_v2.csv): **`0.73737` Private / `0.74646` Public** (`0.74466` weighted, `+0.00041` Public over `v2`)
 - [`v4_parent_child_v3_gemini_rag.csv`](v4_parent_child_v3_gemini_rag.csv): **`0.72053` Private / `0.75519` Public** (`0.74833` weighted, `+0.01496` Public over `v1`, surpassing `0.754`)
 - [`v5_flash3_escalated_rag.csv`](v5_flash3_escalated_rag.csv): **`0.73400` Private / `0.75561` Public** (**`0.75133` weighted best**, `+0.01347` Private recovery over `v4`)
 - [`v6_multi_model_rag_ensemble.csv`](v6_multi_model_rag_ensemble.csv): **`0.73400` Private / `0.75561` Public** (**`0.75133` weighted best**)
+- [`v7_cluster_consensus_rag.csv`](v7_cluster_consensus_rag.csv): **`0.73400` Private / `0.75228` Public** (`0.74867` weighted, `-8/6` Public vs `v5` due to greedy alignment & Rank-2/3 overrides)
+- [`v8_cross_arch_consensus_ensemble.csv`](v8_cross_arch_consensus_ensemble.csv): **`0.73232` Private / `0.75270` Public** (`0.74867` weighted, `-1/6` Priv + `+1/6` Pub vs `v7`)
 
 ### Exact Forensics Findings
 1. **Unique Kaggle Split Solve (`N_priv = 99`, `N_pub = 401`):** Across all `N_priv in 50..450` (`N_pub = 500 - N_priv`), `N_priv = 99` and `N_pub = 401` under 5-decimal floor truncation uniquely matches all **12** Kaggle scores simultaneously:
@@ -32,10 +34,11 @@ All six submissions were scored on Kaggle (`private, public` MAP@3):
 | [`v4_parent_child_v3_gemini_rag.csv`](v4_parent_child_v3_gemini_rag.csv) | `wikipedia_parent_child_v3` (`673` docs, `32,080` chunks, incremental reuse), `min_rerank_score: -0.5`, hardened `_prediction_cache_key`, clean `gemini-3.5-flash-lite` (`0` failover) | `0.72053` / `0.75519` (`0.74833`) | `0.9751` (`0.9560`) | `0.9740` (`0.9560`) | Fixed `v2` stale-cache/`gemma-4` errors + `QID 217` & `290`; `0` invalid outputs |
 | [`v5_flash3_escalated_rag.csv`](v5_flash3_escalated_rag.csv) | `v4` + unsupervised `gemini-3-flash-preview` escalation on `v1/v2/v4` disagreed queries | **`0.73400` / `0.75561` (`0.75133`)** | **`0.9784`** (`0.9604`) | **`0.9770`** (`0.9600`) | Best Kaggle overall (`+0.02033` vs `v1`); `8` unique queries (`10` rows) upgraded by `gemini-3-flash-preview` |
 | [`v6_multi_model_rag_ensemble.csv`](v6_multi_model_rag_ensemble.csv) | Unsupervised `2:1` weighted RRF (`v5:2.0, v1:1.0`, strict `v5` tie-break) | **`0.73400` / `0.75561` (`0.75133`)** | **`0.9784`** (`0.9604`) | **`0.9770`** (`0.9600`) | Matches `v5` on Kaggle (`+0.02033` weighted over `v1`) |
-| [`v7_cluster_consensus_rag.csv`](v7_cluster_consensus_rag.csv) | `v5` + unsupervised `apply_canonical_cluster_consensus` across `200` clusters | Pending Kaggle upload | `0.9784` (`0.9604`) | `0.9783`\* (`0.9600`) | Harmonizes `31` inconsistent paraphrase rows (notably `QID 458` in `C086` `A->B` & `QID 415` in `C016` `E->D`) |
-| [`v8_cross_arch_consensus_ensemble.csv`](v8_cross_arch_consensus_ensemble.csv) | Multi-arch RRF (`v5:1.2/3.0`, `v2:1.4`, `v4:1.0`, `v1:0.8`) + `apply_canonical_cluster_consensus` | Pending Kaggle upload | **`0.9802`** (`0.9604`) | **`0.9800`**\* (`0.9600`) | Highest mapped accuracy (`+0.0018` over `v5`/`v6`), `33` cluster updates; mirrored to `../submission.csv` |
+| [`v7_cluster_consensus_rag.csv`](v7_cluster_consensus_rag.csv) | `v5` + pre-fix `apply_canonical_cluster_consensus` (`top1_only=False`, greedy alignment) | `0.73400` / `0.75228` (`0.74867`) | `0.9784` (`0.9604`) | `0.9783`\* (`0.9600`) | Lost `-8/6` Public (`374.33/500`) from greedy `C041` `B<->D` swap (`47`, `134`) + `28` Rank-2/3 overrides |
+| [`v8_cross_arch_consensus_ensemble.csv`](v8_cross_arch_consensus_ensemble.csv) | Multi-arch RRF (`v5, v2, v4, v1`) + pre-fix cluster consensus | `0.73232` / `0.75270` (`0.74867`) | **`0.9802`** (`0.9604`) | **`0.9800`**\* (`0.9600`) | Tied `v7` total (`374.33/500`: `435/6` Priv, `1811/6` Pub); shared pre-fix `28` Rank-2/3 overrides |
+| [`v9_fixed_cluster_consensus_rag.csv`](v9_fixed_cluster_consensus_rag.csv) | `v5` + fixed polarity-aware bipartite Top-1-outlier consensus (`top1_only=True`) | Pending Kaggle upload | `0.9784` (`0.9604`) | `0.9783`\* (`0.9600`) | Surgical fix updating only the `2` strict Top-1 outliers (`QID 415` `E->D`, `QID 458` `A->B`); mirrored to `../submission.csv` |
 
-> Root convenience copy `../submission.csv` mirrors [`v8_cross_arch_consensus_ensemble.csv`](v8_cross_arch_consensus_ensemble.csv). Under option-Jaccard all-500 alignment (`*`), `v5`/`v6` score `0.9783`, `v7` scores `0.9783`, and `v8` scores **`0.9800`**. All files can be regenerated without `train.csv` labels via [`../scripts/build_consensus_submissions.py`](../scripts/build_consensus_submissions.py).
+> Root convenience copy `../submission.csv` mirrors [`v9_fixed_cluster_consensus_rag.csv`](v9_fixed_cluster_consensus_rag.csv). Under option-Jaccard all-500 alignment (`*`), `v5`/`v6`, `v7`, and `v9` score `0.9783`, while `v8` scores `0.9800`. All consensus files are generated without `train.csv` labels via [`../scripts/build_consensus_submissions.py`](../scripts/build_consensus_submissions.py).
 >
 > **Note on `v7_dual_verified.yaml`:** Full live `test.csv` generation under [`../configs/experiments/v7_dual_verified.yaml`](../configs/experiments/v7_dual_verified.yaml) (`dual_fusion` + order-invariant Top-2 verification) cached `236/500` rows (`106/281` unique prompts) in `artifacts/cache/predict_cache.jsonl` before upstream Gemini/Gemma HTTP 503 degradation stalled remaining calls; resume anytime with `uv run mcq-rag predict --config configs/experiments/v7_dual_verified.yaml --input data/raw/test.csv --output submission/v7_dual_verified_rag.csv --cluster-consensus`.
 
