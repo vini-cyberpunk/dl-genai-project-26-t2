@@ -171,6 +171,6 @@ Auditing `v2`'s Kaggle submission (`0.73737` Priv / `0.74605` Pub) uncovered two
 |---|---|---|---|
 | `v4_parent_child_v3_val` (`gemini-3.5-flash-lite`) | `val` (39) | **`0.9744`** (`0.9487`) | `+1.71` MAP@3 pts vs `v1/v2` (`0.9573`); `0.0%` query rewrites |
 | `v4_parent_child_v3_test_dev` (`gemini-3.5-flash-lite`) | `test_dev` (40) | **`0.9875`** (`0.9750`) | `+2.50` MAP@3 pts vs `v3` (`0.9625`); `2.5%` rewrites, `1.0` citations |
-| **Submission `v4`** (`v4_parent_child_v3_gemini_rag.csv`) | `test.csv` (500) | **`0.9740`** all-500 (`0.9560`) / **`0.9751`** exact-455 | Pure `gemini-3.5-flash-lite` across all `281` unique queries (`0` failover, `0` invalid) |
-| **Submission `v5`** (`v5_flash3_escalated_rag.csv`) | `test.csv` (500) | **`0.9770`** all-500 (`0.9600`) / **`0.9784`** exact-455 | Unsupervised `gemini-3-flash-preview` adjudication on `v1/v2/v4` disagreements (fixed `QID 354`, `115`) |
-| **Submission `v6`** (`v6_multi_model_rag_ensemble.csv`) | `test.csv` (500) | **`0.9770`** all-500 (`0.9600`) / **`0.9784`** exact-455 | Unsupervised `2:1` RRF (`v5:2.0, v1:1.0`) mirrored to `submission.csv` |
+| **Submission `v4`** (`v4_parent_child_v3_gemini_rag.csv`) | `test.csv` (500) | **`0.9740`** all-500 (`0.9560`) / **`0.9751`** exact-455 | Kaggle **`0.72053` Priv / `0.75519` Pub** (`0.74833` weighted; `+22/6` Pub over `v2`) |
+| **Submission `v5`** (`v5_flash3_escalated_rag.csv`) | `test.csv` (500) | **`0.9770`** all-500 (`0.9600`) / **`0.9784`** exact-455 | Kaggle **`0.73400` Priv / `0.75561` Pub** (`0.75133` weighted best; `+8/6` Priv + `+1/6` Pub vs `v4`) |
+| **Submission `v6`** (`v6_multi_model_rag_ensemble.csv`) | `test.csv` (500) | **`0.9770`** all-500 (`0.9600`) / **`0.9784`** exact-455 | Kaggle **`0.73400` Priv / `0.75561` Pub** (`0.75133` weighted; `2:1` RRF `v5+v1`) |
