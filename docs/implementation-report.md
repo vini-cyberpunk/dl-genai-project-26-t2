@@ -41,11 +41,11 @@ Implemented a packaged, CPU-portable, evaluation-driven **Hybrid RAG** system (`
 
 ## 5. What Was Implemented
 
-- `src/mcq_rag/` package (`39` typed source files across `config`, `utils`, `ingestion`, `chunking`, `embeddings`, `retrieval`, `reranking`, `generation`, `workflows`, `evaluation`, `api`, `cli.py`, `schemas.py`, including `dual_fusion` reranking, order-invariant Top-2 verification, `consensus.py`, and 300s transient-cooldown failover).
-- `scripts/` (`audit_dataset.py`, `build_index.py`, `run_eval.py`, `predict.py`, `benchmark_latency.py`, `run_full_ablations.py`, `build_consensus_submissions.py`).
+- `src/mcq_rag/` package (`41` typed source files across `config`, `utils`, `ingestion`, `chunking`, `embeddings`, `retrieval`, `reranking`, `generation`, `training`, `workflows`, `evaluation`, `api`, `cli.py`, `schemas.py`, including `DeBERTaRAGMultipleChoiceNet`, `dual_fusion` reranking, order-invariant Top-2 verification, `consensus.py`, and 300s transient-cooldown failover).
+- `scripts/` (`audit_dataset.py`, `build_index.py`, `run_eval.py`, `predict.py`, `benchmark_latency.py`, `run_full_ablations.py`, `build_consensus_submissions.py`, `train_dl_rag.py`).
 - `data/processed/` canonical grouped splits + `data/eval/retrieval_qrels.jsonl` (39 verified `val` qrels).
-- `tests/` (`27` offline unit & integration tests across `tests/unit/` and `tests/integration/`, zero HF downloads required).
-- `submission/` (versioned Kaggle CSV deliverables [`v1_gemini_flash_lite_hybrid_rag.csv`](../submission/v1_gemini_flash_lite_hybrid_rag.csv) through [`v9_fixed_cluster_consensus_rag.csv`](../submission/v9_fixed_cluster_consensus_rag.csv) and [`submission/README.md`](../submission/README.md)).
+- `tests/` (`29` offline unit & integration tests across `tests/unit/` and `tests/integration/`, zero HF downloads required).
+- `submission/` (versioned Kaggle CSV deliverables [`v1_gemini_flash_lite_hybrid_rag.csv`](../submission/v1_gemini_flash_lite_hybrid_rag.csv) through [`v11_dl_llm_rag_ensemble.csv`](../submission/v11_dl_llm_rag_ensemble.csv) and [`submission/README.md`](../submission/README.md)).
 - `.github/workflows/ci.yml`, `Makefile`, `Dockerfile`, `.env.example`, `configs/experiments/` (including [`gemini_neon_flagship.yaml`](../configs/experiments/gemini_neon_flagship.yaml)), and full `docs/`.
 
 ## 6. Experiments Performed & Actual Measured Results
@@ -69,7 +69,11 @@ All measured results are detailed in [`docs/experiments.md`](experiments.md) and
   - Fixing cache-key hashing (`_prediction_cache_key`), filtering low-scoring distractor chunks (`min_rerank_score: -0.5` in `ContextAssembler`), expanding `wikipedia_parent_child_v3` (`673` docs / `32,080` chunks via incremental sibling embedding reuse), and adding unsupervised `gemini-3-flash-preview` disagreement escalation lifted held-out `val` MAP@3 (`0.9573 -> 0.9744`) and `test_dev` MAP@3 (`0.9625 -> 0.9875`), and boosted mapped `test.csv` accuracy from `0.9603` (`v1`) -> `0.9713` (`v2`) -> `0.9740` (`v4`) -> `0.9770` (`v5`/`v6`).
 - **Post-`v6` Upgrades (`dual_fusion`, Order-Invariant Verification & `v7`/`v8` Cluster Consensus):**
   - `L-6` `dual_fusion` reranking (`0.60*clean + 0.40*option_contrast`) raised assembled `val` `Recall@5` (`0.9060 -> 0.9188`), `nDCG@5` (`0.8952 -> 0.9072`), and CPU scorer `val_grouped` (`N=396`) MAP@3 (`0.5274 -> 0.5316`), while `apply_canonical_cluster_consensus` lifted `clean_prompt` `val_grouped` MAP@3 (`0.5274 -> 0.5303`) and semantic paraphrase agreement (`0.8895 -> 0.8944`).
-  - Initial `v7_cluster_consensus_rag.csv` (`0.73400` Priv / `0.75228` Pub) and `v8_cross_arch_consensus_ensemble.csv` (`0.73232` Priv / `0.75270` Pub, `0.9802` mapped exact-455) revealed greedy alignment `B<->D` swaps (`C041`) and Rank-2/3 dilution (`-8/6` Public vs `v5`). Replacing greedy matching with polarity-aware bipartite `linear_sum_assignment` and strict Top-1 outlier gating (`top1_only=True`) produced `v9_fixed_cluster_consensus_rag.csv` (updating strictly `QID 415` & `QID 458` over `v5`, mirrored to `submission.csv`; `v7_dual_verified.yaml` cached `236/500` rows before upstream Gemini HTTP 503 degradation).
+  - Initial `v7_cluster_consensus_rag.csv` (`0.73400` Priv / `0.75228` Pub), `v8_cross_arch_consensus_ensemble.csv` (`0.73232` Priv / `0.75270` Pub), and surgical `v9_fixed_cluster_consensus_rag.csv` (`0.73400` Priv / `0.75311` Pub, `-6/6` on `QID 415` & `QID 458`) proved Kaggle's hidden test ground truth assigns `QID 458 = A` rather than `train.csv`'s `B`.
+- **Fine-Tuned PyTorch `DL + RAG` Transformer (`DeBERTaRAGMultipleChoiceNet`, `0` API Tokens):**
+  - Trained `cross-encoder/nli-deberta-v3-small` (top-2 layers + cross-option `TransformerEncoderLayer` self-attention, `15.39M` trainable params) over salient-window `wikipedia_parent_child_v3` passages on `train_grouped.csv` (`402` unique prompts).
+  - Jumped local zero-LLM accuracy from `0.5274` (`MiniLM`) to **`0.7033` MAP@3** on `val_grouped` (`N=396`) and from `0.6458` to **`0.7672` MAP@3** on `test_dev_grouped` (`N=398`).
+  - Delivered pure DL+RAG `v10_dl_deberta_rag.csv` (`0.8537` all-500 mapped MAP@3, `0.7880` Top-1 vs `0.6737` `MiniLM`) and hybrid DL+LLM `v11_dl_llm_rag_ensemble.csv` (`0.9799` exact-455 / `0.9793` all-500 MAP@3, `0.9626` Top-1, fixing `QID 374` `A -> E` via `v10 + v2`; mirrored to `submission.csv`).
 
 ## 7. What Remains Incomplete / External Requirements
 

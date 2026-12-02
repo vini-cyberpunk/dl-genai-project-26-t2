@@ -51,6 +51,7 @@ flowchart LR
 | `reranking/` | Precision reranking & context building | `CrossEncoderReranker` (`clean_prompt` or `dual_fusion` 0.60/0.40), `NoOpReranker`, `ContextAssembler` (`min_rerank_score` filter + `use_parent_text` promotion) |
 | `generation/` | Prompting, parsing, LLM & scoring backends | `GeminiProvider` (bounded `thinking_budget`/`thinkingLevel`, `limit: 0` failover, 300s cooldown circuit breaker), `GroqProvider`, `OpenAICompatibleProvider`, `HuggingFaceLocalProvider`, `MockLLMProvider`, `EvidenceCrossEncoderScorer`, rationale-first JSON + falsification pairwise verifier & `parse_mcq_output` |
 | `workflows/` | Pipeline orchestration & consensus | `SinglePassRAGPipeline`, `AgenticMCQWorkflow` (LangGraph `StateGraph` with `_verify_node`), `apply_canonical_cluster_consensus` (`consensus.py`) |
+| `training/` | Deep learning + RAG training & scoring | `DeBERTaRAGMultipleChoiceNet` (`cross-encoder/nli-deberta-v3-small` + cross-option Transformer self-attention), `salient_evidence_window`, `RAGContextCache`, `train_deberta_rag` |
 | `evaluation/` | Metrics, baselines, RAG eval, tracking | `compute_mcq_metrics`, `compute_retrieval_metrics`, `evaluate_rag_groundedness`, `ExperimentTracker` |
 | `api/` | Lean HTTP inference service | FastAPI `/health`, `/ready`, `/solve` endpoints |
 | `cli.py` | Developer & user CLI | `mcq-rag` (`audit-data`, `build-index`, `evaluate`, `predict`, `serve`) |
